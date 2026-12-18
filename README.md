@@ -65,6 +65,7 @@ The server scans only the top level of that directory and skips symbolic links. 
 | --- | --- | --- |
 | `collect` | `{"terms":["CamPos","VVT"]}` | Lists files and compares the initial rows of the eight most recent trigger logs. With `terms`, also searches the most recently modified tune. |
 | `tune` | `{"file":"demo.MaxxECU-save","terms":["Lambda"]}` | Returns settings and XML tables whose names contain a search term, ignoring case. |
+| `tune_diff` | `{"before":"demo.MaxxECU-save","after":"demo-edited.MaxxECU-save"}` | Lists added and removed names, changed setting values and changed table names. Compares setting text and serialized table XML, including formatting. Excludes scripts and file metadata. |
 | `edit_tune` | `{"file":"demo.MaxxECU-save","name":"Demo","expected":"7","value":"8"}` | Requests approval to save one numeric change in `demo-edited.MaxxECU-save`. |
 | `trigger` | `{"file":"demo-b.MaxxECU-triggerlog","start":0,"count":100}` | Returns raw integer pairs. Row numbers start at zero. Each request can return up to 1,000 rows. |
 | `scope` | `{"file":"home.png"}` | Returns a saved PNG, such as a HOME signal trace. |

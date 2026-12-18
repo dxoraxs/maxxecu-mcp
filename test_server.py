@@ -58,6 +58,26 @@ class TestEdit(unittest.TestCase):
         self.copy = root / "demo-edited.MaxxECU-save"
         self.original.write_bytes(self.xml.encode())
 
+    def test_tune_diff(self):
+        self.copy.write_text(self.xml.replace("Другой", "New").replace('Demo">7', 'Demo">8')
+                             .replace('</MaxxECUSettingsFile>', '<DynamicTable name="Map"><X>1</X></DynamicTable></MaxxECUSettingsFile>'))
+        result = server.tune_diff(self.original.name, self.copy.name)
+        self.assertEqual(result["settings"]["Demo"], {"before": "7", "after": "8"})
+        self.assertEqual(result["removed"]["settings"], ["Другой"])
+        self.assertEqual(result["added"]["tables"], ["Map"])
+        self.assertEqual(result["added"]["settings"], ["New"])
+        self.assertEqual(server.tune_diff(self.original.name, self.original.name)["settings"], {})
+
+    def test_table_diff_and_duplicate(self):
+        table = '<DynamicTable name="Map"><X>1</X></DynamicTable>'
+        xml = self.xml.replace('</MaxxECUSettingsFile>', table + '</MaxxECUSettingsFile>')
+        self.original.write_text(xml)
+        self.copy.write_text(xml.replace('<X>1</X>', '<Y>1</Y>'))
+        self.assertEqual(server.tune_diff(self.original.name, self.copy.name)["tables"], ["Map"])
+        self.copy.write_text(xml.replace(table, table * 2))
+        with self.assertRaises(ValueError):
+            server.tune_diff(self.original.name, self.copy.name)
+
     def edit(self):
         return server.edit_tune(self.original.name, "Demo", "7", "-8.5")
 
@@ -315,7 +335,7 @@ class TestTransport(unittest.IsolatedAsyncioTestCase):
                 tools = await client.list_tools()
                 self.assertEqual({t.name for t in tools.tools},
                                  {"collect", "tune", "trigger", "scope", "live_window", "sample_panel", "edit_tune",
-                                  "ecu_logs", "ecu_plot", "ecu_events"})
+                                  "ecu_logs", "ecu_plot", "ecu_events", "tune_diff"})
                 result = await client.call_tool("collect", {"terms": ["demo"]})
                 data = result.structuredContent
                 self.assertEqual(data["errors"], {})

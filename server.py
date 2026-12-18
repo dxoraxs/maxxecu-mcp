@@ -29,7 +29,7 @@ TUNE = ".maxxecu-save"
 TRIGGER = ".maxxecu-triggerlog"
 mcp = FastMCP("maxxecu", instructions=(
     "Начни с collect. Сам выбери файлы и каналы для вопроса. "
-    "Внутренние логи ЭБУ читай через ecu_logs, для событий ecu_events, для графиков ecu_plot. "
+    "Внутренние логи ЭБУ читай через ecu_logs, для событий ecu_events, для графиков ecu_plot. Карты сравнивай через tune_diff. "
     "Различай сохранённые настройки, триггер-логи и снимки окна. "
     "Для предложения одной правки вызови edit_tune (копия) или edit_window (окно) с preview=True. "
     "Заверши ответ дословным блоком proposal, дождись отдельного ответа Меняй и только тогда "
@@ -263,6 +263,38 @@ def ecu_plot(channels: list[str], file: str | None = None,
 def tune(file: str, terms: list[str]) -> dict[str, object]:
     """Найти настройки и таблицы по подстрокам в выбранной сохранённой карте."""
     return parse_tune(source(file, TUNE), terms)
+
+
+def tune_snapshot(key):
+    result = {"settings": {}, "tables": {}}
+    kinds = {"ECUSettingsItem": "settings", "DynamicTable": "tables"}
+    for item in tune_root(source(key, TUNE)):
+        if item.tag not in kinds:
+            continue
+        group = result[kinds[item.tag]]
+        name = item.get("name")
+        if not name or name in group:
+            raise ValueError(f"Пустое или повторяющееся имя в {key}: {name}")
+        item.tail = None
+        group[name] = item.text if item.tag == "ECUSettingsItem" else tostring(item)
+    return result
+
+
+@mcp.tool()
+def tune_diff(before: str, after: str) -> dict[str, object]:
+    """Сравнить настройки и таблицы двух карт из collect без скриптов и метаданных. Для изменённых таблиц вернёт имена, детали читай через tune."""
+    old, new = tune_snapshot(before), tune_snapshot(after)
+    result = {"added": {}, "removed": {}}
+    for kind in ("settings", "tables"):
+        a, b = old[kind], new[kind]
+        result["added"][kind] = sorted(b.keys() - a.keys())
+        result["removed"][kind] = sorted(a.keys() - b.keys())
+        changed = sorted(k for k in a.keys() & b.keys() if a[k] != b[k])
+        if kind == "settings":
+            result[kind] = {k: {"before": a[k], "after": b[k]} for k in changed}
+        else:
+            result[kind] = changed
+    return result
 
 
 def russian_dialog():
