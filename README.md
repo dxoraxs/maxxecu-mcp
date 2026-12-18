@@ -1,8 +1,22 @@
 # MaxxECU MCP
 
-A local [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that lets an AI assistant search and edit copies of saved MaxxECU MTune settings, analyze internal ECU recordings, compare trigger logs, and capture the MTune window on macOS.
+Use an AI assistant to analyze MaxxECU recordings, compare MTune calibrations and review changes before saving a copy. This local [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server works with Codex and other clients that support stdio.
 
-> **Each edit requires your approval.** File edits create new copies and leave the original intact. Input into an open MTune window is disabled by default. If enabled, a confirmed change in MTune may affect a connected ECU immediately.
+**Start with saved files on macOS or Linux.** You can analyze logs and compare tunes without a vehicle, Wine or a running copy of MTune.
+
+| What you want to know | Tools |
+| --- | --- |
+| How low did battery voltage drop during startup? When did sync return? | [`ecu_startup`](#startup-intake-cam-and-transmission-analysis) |
+| How long was each VVT command, and how did the intake cam angle change? | [`vvt_analysis`](#startup-intake-cam-and-transmission-analysis) |
+| How long did the transmission report a shift in progress? | [`shift_analysis`](#startup-intake-cam-and-transmission-analysis) |
+| When did a channel cross a threshold? What did the other channels show? | [`ecu_logs`, `ecu_events`, `ecu_plot`](#internal-ecu-recordings) |
+| Which settings or tables changed between two tunes? | [`tune`, `tune_diff`](#use-your-own-files) |
+| Do two trigger logs share the same opening samples? | [`collect`, `trigger`, `scope`](#use-your-own-files) |
+
+> [!WARNING]
+> Each edit requires approval. [`edit_tune`](#approve-an-offline-edit) writes a new file and preserves the original. [`edit_window`](#enter-a-number-in-the-open-mtune-window-optional) is disabled by default. If enabled, entering a value in MTune can affect a connected ECU immediately.
+
+[Quick start](#quick-start) · [Example requests](#example-requests) · [MTune on macOS](#optional-macos-features) · [Privacy](#privacy)
 
 ## Quick start
 
@@ -55,6 +69,22 @@ Open a new client session and ask your assistant to compare the files.
 
 The first two rows match. Calling `trigger` on `demo-b.MaxxECU-triggerlog` with `start=2` returns the pair `[130, 1]`. A shared prefix alone does not prove that both recordings came from the same sensor.
 
+## Example requests
+
+After adding your files, try one of these requests in your MCP client.
+
+**Compare two starts**
+
+> Use the two most recently modified internal ECU logs. For each start, show minimum battery voltage, time below 8 V and time to regain sync. Include the filenames and flag missing channels or incomplete windows.
+
+**Inspect a VVT pulse**
+
+> Find the longest positive duty pulse on intake cam 1 in the latest recording. Plot duty, both intake cam positions and RPM from 500 ms before the pulse to 500 ms after it. Flag any gaps in the timestamps.
+
+**Review a calibration change**
+
+> Compare original.MaxxECU-save with revised.MaxxECU-save. List the old and new values for changed settings, then show the changed VVT tables. Leave both files untouched.
+
 ## Use your own files
 
 Copy recordings, tunes, or screenshots into `data/`. To use a different directory, set `MAXXECU_DIR` to its absolute path in the MCP server's environment.
@@ -74,25 +104,7 @@ The server scans only the top level of that directory and skips symbolic links. 
 
 Trigger logs must contain two integers per row, with up to 100,000 rows and 128 bytes per row. The `high8` and `low24` fields split the first word into its upper 8 and lower 24 bits. This interpretation is preliminary. The server does not map those bits to angles or channels.
 
-### Download from MTune under Wine
-
-For English MTune 1.162.1 with the default Wine install and grid layout, compile the download helper alongside the other Windows helpers. Use the same Wine prefix as MTune.
-
-```sh
-"$MAXXECU_WINE" "$WINEPREFIX/drive_c/windows/Microsoft.NET/Framework/v4.0.30319/csc.exe" /nologo /main:MTuneDownload /out:MTuneDownload.exe ReadMTune.cs Fields.cs Download.cs
-```
-
-Configure `MAXXECU_WINE`, `WINEPREFIX` and a source named `ecu` in the MCP environment. Merge this entry with existing sources, adjusting the prefix if needed.
-
-```toml
-MAXXECU_SOURCES = '{"ecu":{"path":"~/.wine-mtune/drive_c/Program Files (x86)/MaxxECU MTune","logs_only":true}}'
-```
-
-Leave MTune connected on **ECU Logging settings** with the download dialog closed. Call `download_log()` once. Leave the window alone while the helper opens a fresh list, selects the first row (normally newest) and saves to the MTune installation directory. The helper checks the dialog, grid dimensions and filename. It never confirms overwrite prompts. MTune may open its viewer after download.
-
-Use the exact returned key with `ecu_logs(logs=[file])`. A `pending` result means the archive is still unverified. Wait for the transfer and retry reading that file only. On error, inspect MTune before requesting another download. The operation does not change logging settings or remove records.
-
-### Internal ECU recordings
+## Internal ECU recordings
 
 Call `ecu_logs` without arguments for the latest downloaded recording by file modification time. Use the returned filename and exact channel names for follow-up calls. The server reads LZ4 `.maxxlog` files and MTune `.MaxxECU-Zip-log` archives containing one such file. It skips PC-only archives during automatic selection. CSV and PC `.MaxxECU-Log` files are unsupported.
 
@@ -121,11 +133,11 @@ All three tools read saved recordings only. Pass up to four file keys in `logs` 
 
 Startup uses `RPM [61]` and `Battery voltage [21]`. Windows extend up to two seconds before and one second after the transition, bounded by adjacent runs. A transition can be a dropout or failed start. With `In Sync [38]`, the tool times each 1-to-0 transition until the next 1 in the window and samples `Last sync error [40]` at the loss if available. Missing sync data and unobserved recoveries return null. The voltage threshold is a query parameter.
 
-VVT uses intake channels 192/188 or 194/190. The baseline is the sample immediately before the pulse. Observation ends 500 ms after the command, at the next pulse or at the end of the recording, whichever comes first. A missing baseline yields null deviations. Raw angle jumps, invalid readings or noise can cross the threshold. A crossing alone does not establish mechanical movement.
+VVT pairs `Intake cam 1 ctrl duty [192]` with `Intake cam 1 position [188]` or `Intake cam 2 ctrl duty [194]` with `Intake cam 2 position [190]`. The baseline is the sample immediately before the pulse. Observation ends 500 ms after the command, at the next pulse or at the end of the recording, whichever comes first. A missing baseline yields null deviations. Raw angle jumps, invalid readings or noise can cross the threshold. A crossing alone does not establish mechanical movement.
 
 Shift analysis groups consecutive non-idle codes into one interval. Use a status channel with a single idle code and a separate observed gear channel. Add up to six context channels in `channels`. Status duration does not establish physical shift time. Check boundary flags before comparing durations.
 
-### Additional sources
+## Additional sources
 
 Set `MAXXECU_SOURCES` to a JSON object to read tunes and trigger logs from other directories. PNGs in those directories require an explicit filename prefix. Use the full key from `collect`, such as `downloads/demo.MaxxECU-save`. Edited copies always go to `MAXXECU_DIR` or the default `data/` directory.
 
@@ -201,6 +213,26 @@ MAXXECU_DIR = "/absolute/path/to/diagnostics"
 
 The `collect` result now includes visible window text. If the window is unavailable, check `errors.window`. Use `live_window` for charts and labels that Wine cannot read.
 
+### Download from MTune under Wine
+
+Run the [Wine setup commands](#read-visible-text-through-wine) above first. The download helper expects English MTune 1.162.1 with the default Wine installation and grid layout. Compile it in the same Wine prefix as MTune.
+
+```sh
+"$MAXXECU_WINE" "$WINEPREFIX/drive_c/windows/Microsoft.NET/Framework/v4.0.30319/csc.exe" /nologo /main:MTuneDownload /out:MTuneDownload.exe ReadMTune.cs Fields.cs Download.cs
+```
+
+Configure `MAXXECU_WINE`, `WINEPREFIX` and a source named `ecu` in the MCP environment. Merge this entry with existing sources, adjusting the prefix if needed.
+
+```toml
+MAXXECU_SOURCES = '{"ecu":{"path":"~/.wine-mtune/drive_c/Program Files (x86)/MaxxECU MTune","logs_only":true}}'
+```
+
+Restart the MCP client after changing the environment. The server registers `download_log` only when `MAXXECU_WINE` is set and the `ecu` source has `logs_only` enabled.
+
+Leave MTune connected on **ECU Logging settings** with the download dialog closed. Call `download_log()` once. Leave the window alone while the helper opens a fresh list, selects the first row (normally newest) and saves to the MTune installation directory. The helper checks the dialog, grid dimensions and filename. It never confirms overwrite prompts. MTune may open its viewer after download.
+
+Use the exact returned key with `ecu_logs(logs=[file])`. A `pending` result means the archive is still unverified. Wait for the transfer and retry reading that file only. On error, inspect MTune before requesting another download. The operation does not change logging settings or remove records.
+
 ### Enter a number in the open MTune window (optional)
 
 Use this only with the engine stopped. The server cannot verify RPM, engine state or ECU-specific ranges. Prefer an offline session. If connected, treat every edit as potentially immediate.
@@ -218,6 +250,18 @@ Set `MAXXECU_WINDOW_EDIT = "1"` alongside `MAXXECU_WINE` in the MCP environment 
 3. Approve only if the engine is stopped and the change is intended. The helper checks the field identity and old value again before entering text. It does not switch tabs, press Enter or issue a save command.
 
 The result verifies only the text displayed in the field. Check MTune yourself to determine whether it accepted or applied the change. After an error, inspect the field before making another request. Never retry automatically. Approval is enforced by the MCP server. Do not give untrusted clients direct shell access to the Wine helper.
+
+## Updating an existing installation
+
+From the repository directory, update the checkout and its Python environment.
+
+```sh
+git pull --ff-only
+uv sync --locked
+.venv/bin/python -m unittest
+```
+
+Rebuild any optional helpers you use if their source files changed. Restart the MCP server in your client and refresh its tool list. If an existing chat still shows older tools, open a new session and check that the configured Python interpreter and `server.py` both point to the updated checkout.
 
 ## Privacy
 
