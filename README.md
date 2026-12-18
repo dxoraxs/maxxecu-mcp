@@ -1,12 +1,12 @@
 # MaxxECU MCP
 
-Локальный [MCP](https://modelcontextprotocol.io/) сервер для работы с данными MaxxECU MTune через ИИ-ассистента. Можно найти настройку в сохранённой карте, сравнить триггер-логи и посмотреть показания открытого окна MTune на Mac.
+A local [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that lets an AI assistant search saved MaxxECU MTune settings, compare trigger logs, and capture the MTune window on macOS.
 
-> **Только чтение.** Сервер не подключается к ЭБУ по USB или CAN, не меняет калибровки и не запускает запись. Для анализа файлов машина и запущенная MTune не нужны.
+> **Read-only.** The server does not connect to the ECU over USB or CAN, change calibrations, or start recording. You can analyze saved files without a vehicle or a running copy of MTune.
 
-## Быстрый старт
+## Quick start
 
-Понадобятся Git, [uv](https://docs.astral.sh/uv/getting-started/installation/) и Python 3.12 или новее. Команды ниже для macOS и Linux.
+You'll need Git, [uv](https://docs.astral.sh/uv/getting-started/installation/), and Python 3.12 or later. The commands below work on macOS and Linux.
 
 ```sh
 git clone https://github.com/dxoraxs/maxxecu-mcp.git
@@ -15,16 +15,18 @@ uv sync --locked
 .venv/bin/python -m unittest
 ```
 
-В тестах есть проверка настоящего обмена по stdio на вымышленных данных. Чтобы попробовать сервер без машины, создайте два маленьких файла в свежей копии проекта.
+The test suite includes an end-to-end MCP exchange over stdio using synthetic data. To try the server without a vehicle, create two sample logs in a fresh checkout.
 
 ```sh
 printf '100 0\n120 0\n' > data/demo-a.MaxxECU-triggerlog
 printf '100 0\n120 0\n130 1\n' > data/demo-b.MaxxECU-triggerlog
 ```
 
-В клиенте MCP добавьте сервер с транспортом **stdio**. Клиент сам запускает процесс. Замените оба пути на абсолютные, их можно получить командой `pwd` из папки проекта.
+### Connect your MCP client
 
-### Codex, config.toml
+Use the **stdio** transport. Your client starts the server automatically. Run `pwd` in the project directory and replace `/absolute/path/maxxecu-mcp` in both paths below with the result.
+
+#### Codex (`config.toml`)
 
 ```toml
 [mcp_servers.maxxecu]
@@ -32,7 +34,7 @@ command = "/absolute/path/maxxecu-mcp/.venv/bin/python"
 args = ["/absolute/path/maxxecu-mcp/server.py"]
 ```
 
-### Клиенты с конфигурацией JSON
+#### Clients that use JSON
 
 ```json
 {
@@ -45,34 +47,40 @@ args = ["/absolute/path/maxxecu-mcp/server.py"]
 }
 ```
 
-Откройте новую сессию клиента и попросите сравнить записи.
+### Try the sample logs
 
-> Вызови collect, сравни demo-a и demo-b. Покажи только строки второго файла после общего начала.
+Open a new client session and ask your assistant to compare the files.
 
-Первые две строки совпадают. Вызов `trigger` для `demo-b.MaxxECU-triggerlog` с `start=2` вернёт пару `[130, 1]`. Одинаковое начало файлов само по себе не доказывает, что записи сделаны с одного датчика.
+> Call `collect` and compare demo-a with demo-b. Show only the rows in the second file that follow the shared prefix.
 
-## Работа со своими файлами
+The first two rows match. Calling `trigger` on `demo-b.MaxxECU-triggerlog` with `start=2` returns the pair `[130, 1]`. A shared prefix alone does not prove that both recordings came from the same sensor.
 
-Скопируйте нужные файлы в `data/` или задайте в окружении MCP-процесса `MAXXECU_DIR` с абсолютным путём к отдельной папке. Сервер просматривает только верхний уровень и пропускает символические ссылки. Вызовы принимают имена из `collect`. Файлы ограничены 16 МБ каждый.
+## Use your own files
 
-| Инструмент | Пример аргументов | Что возвращает |
+Copy recordings, tunes, or screenshots into `data/`. To use a different directory, set `MAXXECU_DIR` to its absolute path in the MCP server's environment.
+
+The server scans only the top level of that directory and skips symbolic links. Use the filenames returned by `collect`. Each file can be up to 16 MB.
+
+| Tool | Example arguments | Result |
 | --- | --- | --- |
-| `collect` | `{"terms":["CamPos","VVT"]}` | Список файлов, общие префиксы восьми последних триггер-логов, при наличии terms поиск в самой новой по времени изменения карте |
-| `tune` | `{"file":"demo.MaxxECU-save","terms":["Lambda"]}` | Значения настроек и таблицы XML по части имени без учёта регистра |
-| `trigger` | `{"file":"demo-b.MaxxECU-triggerlog","start":0,"count":100}` | Исходные пары чисел, индексы с нуля, до 1000 строк за запрос |
-| `scope` | `{"file":"home.png"}` | Сохранённый PNG, например осциллограмма HOME |
-| `live_window` | `{}` | Снимок окна MTune на macOS |
-| `sample_panel` | `{"count":3,"interval":1}` | 2–6 кадров нижней части окна с местным временем и паузой 0,5–3 с между кадрами |
+| `collect` | `{"terms":["CamPos","VVT"]}` | Lists files and compares the initial rows of the eight most recent trigger logs. With `terms`, also searches the most recently modified tune. |
+| `tune` | `{"file":"demo.MaxxECU-save","terms":["Lambda"]}` | Returns settings and XML tables whose names contain a search term, ignoring case. |
+| `trigger` | `{"file":"demo-b.MaxxECU-triggerlog","start":0,"count":100}` | Returns raw integer pairs. Row numbers start at zero. Each request can return up to 1,000 rows. |
+| `scope` | `{"file":"home.png"}` | Returns a saved PNG, such as a HOME signal trace. |
+| `live_window` | `{}` | Captures the MTune window on macOS. |
+| `sample_panel` | `{"count":3,"interval":1}` | Captures 2–6 frames of the lower panel on macOS, with local timestamps and a 0.5–3 second pause between frames. |
 
-Триггер-лог должен содержать два целых числа на строку, до 100 000 строк по 128 байт. Поля `high8` и `low24` показывают разбиение первого слова на биты. Это предварительная интерпретация без привязки к градусам или каналам. Обычные логи `.maxxlog`, архивы и CSV пока не поддерживаются.
+Trigger logs must contain two integers per row, with up to 100,000 rows and 128 bytes per row. The `high8` and `low24` fields split the first word into its upper 8 and lower 24 bits. This interpretation is preliminary. The server does not map those bits to angles or channels.
 
-## Дополнительно на macOS
+Standard `.maxxlog` files, archives, and CSV files are currently unsupported.
 
-Проверено с MTune 1.162.1 под Wine. Установку MTune, Wine и драйверов выполняйте отдельно. Помощники собираются из исходников на вашем Mac.
+## Optional macOS features
 
-### Снимки окна
+Tested with MTune 1.162.1 running under Wine. Install MTune, Wine, and any required drivers separately. Build the helpers from source on your Mac.
 
-Установите Xcode Command Line Tools и выполните в корне проекта следующие команды.
+### Window capture
+
+Install Xcode Command Line Tools. In macOS Privacy & Security settings, grant screen recording permission to the app that launches the MCP server. Open MTune, keep its window visible, and run these commands from the project root.
 
 ```sh
 swiftc Window.swift -o window-id
@@ -80,13 +88,13 @@ swiftc Channels.swift -o channels
 ./window-id
 ```
 
-Разрешите запись экрана приложению, запускающему MCP, в настройках конфиденциальности macOS. Откройте окно MTune и оставьте его видимым. При успешном поиске команда выводит числовой ID окна. Если захват не удался, проверьте разрешение и разверните окно. Сервер не переключается на захват всего рабочего стола.
+If the helper finds MTune, `./window-id` prints its numeric window ID. If capture fails, check the permission and restore the window if it is minimized. The server never falls back to capturing the entire desktop.
 
-Нижняя панель зависит от текущей вкладки. Снимки отражают только то, что видно на экране. Пауза между кадрами не учитывает время обработки. Для измерения длительности импульсов используйте исходные записи.
+The lower panel depends on the selected tab. Screenshots show only the values visible at capture time. The pause between frames excludes processing time. Use the original recordings to measure pulse durations.
 
-### Текст видимых полей через Wine
+### Read visible text through Wine
 
-Для этого режима нужен компилятор C# в префиксе Wine, в котором запущена MTune. Укажите свои пути.
+This feature requires a C# compiler in the same Wine prefix that runs MTune. Adjust the paths below to match your installation.
 
 ```sh
 export MAXXECU_WINE="$HOME/Applications/Wine MTune.app/Contents/Resources/wine/bin/wine"
@@ -94,7 +102,7 @@ export WINEPREFIX="$HOME/.wine-mtune"
 "$MAXXECU_WINE" "$WINEPREFIX/drive_c/windows/Microsoft.NET/Framework/v4.0.30319/csc.exe" /nologo ReadMTune.cs
 ```
 
-Передайте `MAXXECU_WINE` и `WINEPREFIX` также в окружение сервера в клиенте. Например, для Codex добавьте секцию окружения.
+Set `MAXXECU_WINE` and `WINEPREFIX` in your client's MCP server environment as well. For Codex, add the following section to `config.toml`. Omit `MAXXECU_DIR` to keep using `data/`.
 
 ```toml
 [mcp_servers.maxxecu.env]
@@ -103,12 +111,16 @@ WINEPREFIX = "/absolute/path/to/wine-prefix"
 MAXXECU_DIR = "/absolute/path/to/diagnostics"
 ```
 
-Теперь `collect` дополнительно вернёт видимый текст. Если окно недоступно, проверьте `errors.window`. Для графиков и подписей, которые Wine не распознал, используйте снимок.
+The `collect` result now includes visible window text. If the window is unavailable, check `errors.window`. Use `live_window` for charts and labels that Wine cannot read.
 
-## Конфиденциальность
+## Privacy
 
-Сервер работает локально через stdin/stdout. Клиент может передавать результаты вызовов, включая снимки и настройки, выбранному провайдеру ИИ. Выделите отдельную папку только под данные, которые готовы передать. Любой PNG в ней доступен через `scope`. Для работы исключительно с файлами не собирайте помощники и не задавайте `MAXXECU_WINE`.
+The server runs locally over stdin and stdout. Your MCP client may send tool results, including screenshots and tune settings, to your AI provider. Use a dedicated directory containing only files you are willing to share. Every PNG in that directory is available through `scope`.
 
-Не прикладывайте к публичным issues реальные карты, серийные номера или снимки с личными данными. Для сообщения об ошибке укажите версию MTune, ОС, имя инструмента и минимальный обезличенный пример.
+For file-only use, skip the optional helpers and leave `MAXXECU_WINE` unset.
 
-Независимый проект. MaxxECU и MTune принадлежат их правообладателям. [Справка MaxxECU о форматах файлов](https://www.maxxecu.com/webhelp/mtune-file_formats.html).
+Keep real tunes, serial numbers, and screenshots containing personal information out of public issues. When reporting a bug, include your MTune version, operating system, tool name, and a minimal anonymized example.
+
+## Project status
+
+This is an independent project. MaxxECU and MTune belong to their respective owners. See the [MaxxECU file format documentation](https://www.maxxecu.com/webhelp/mtune-file_formats.html) for details.
