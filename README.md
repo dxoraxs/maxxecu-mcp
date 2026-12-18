@@ -1,8 +1,8 @@
 # MaxxECU MCP
 
-A local [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that lets an AI assistant search saved MaxxECU MTune settings, compare trigger logs, and capture the MTune window on macOS.
+A local [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that lets an AI assistant search and edit copies of saved MaxxECU MTune settings, compare trigger logs, and capture the MTune window on macOS.
 
-> **Read-only.** The server does not connect to the ECU over USB or CAN, change calibrations, or start recording. You can analyze saved files without a vehicle or a running copy of MTune.
+> **Each edit requires your approval.** The server only writes new copies of saved tunes. It never overwrites your original, controls MTune, connects to the ECU, or starts recording.
 
 ## Quick start
 
@@ -65,6 +65,7 @@ The server scans only the top level of that directory and skips symbolic links. 
 | --- | --- | --- |
 | `collect` | `{"terms":["CamPos","VVT"]}` | Lists files and compares the initial rows of the eight most recent trigger logs. With `terms`, also searches the most recently modified tune. |
 | `tune` | `{"file":"demo.MaxxECU-save","terms":["Lambda"]}` | Returns settings and XML tables whose names contain a search term, ignoring case. |
+| `edit_tune` | `{"file":"demo.MaxxECU-save","name":"Demo","expected":"7","value":"8"}` | Requests approval to save one numeric change in `demo-edited.MaxxECU-save`. |
 | `trigger` | `{"file":"demo-b.MaxxECU-triggerlog","start":0,"count":100}` | Returns raw integer pairs. Row numbers start at zero. Each request can return up to 1,000 rows. |
 | `scope` | `{"file":"home.png"}` | Returns a saved PNG, such as a HOME signal trace. |
 | `live_window` | `{}` | Captures the MTune window on macOS. |
@@ -73,6 +74,20 @@ The server scans only the top level of that directory and skips symbolic links. 
 Trigger logs must contain two integers per row, with up to 100,000 rows and 128 bytes per row. The `high8` and `low24` fields split the first word into its upper 8 and lower 24 bits. This interpretation is preliminary. The server does not map those bits to angles or channels.
 
 Standard `.maxxlog` files, archives, and CSV files are currently unsupported.
+
+## Approve an offline edit
+
+Use `tune` to get the exact setting name and current value. Pass that value as `expected` and the new number as `value`, both as strings. Only unique numeric `ECUSettingsItem` entries are editable. Tables and text are read-only.
+
+The confirmation dialog appears on the **computer running the server**. It shows the proposed change and both filenames. The message and buttons appear in Russian when the primary language is Russian, and in English otherwise. macOS uses the first preferred system language. Linux uses the server process's language settings.
+
+<img src="docs/edit-confirmation.png" width="420" alt="macOS confirmation dialog showing the Demo setting changing from 7 to 8 in a new copy, with Cancel and Allow buttons">
+
+Choose **Allow** to save the copy. Cancel is the default. If you cancel, wait 60 seconds, or the dialog cannot open, no file is saved. Chat approval alone cannot authorize a write. macOS uses its built-in dialog. Linux requires a graphical session and Zenity at `/usr/bin/zenity`.
+
+The server checks the source again after approval and refuses to replace an existing copy. For another change, use the returned filename as the next input. The newest copy can become the default tune searched by `collect`.
+
+The server does not check ECU-specific ranges or compatibility. Review the copy offline in MTune before using it.
 
 ## Optional macOS features
 
