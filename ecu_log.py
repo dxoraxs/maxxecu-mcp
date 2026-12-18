@@ -180,6 +180,112 @@ def events(log, channel, condition, threshold, channels, offset, limit):
     return {"clock": clock, "total": total, "total_ms": round(elapsed, 8), "events": page}
 
 
+RPM = "RPM [61]"
+VOLTAGE = "Battery voltage [21]"
+SYNC = "In Sync [38]"
+ERROR = "Last sync error [40]"
+CAMS = {1: ("Intake cam 1 ctrl duty [192]", "Intake cam 1 position [188]"),
+        2: ("Intake cam 2 ctrl duty [194]", "Intake cam 2 position [190]")}
+
+
+def startup(log, threshold):
+    times, clock, data = log
+    for name in (RPM, VOLTAGE):
+        if name not in data:
+            raise ValueError(f"Нет канала {name}")
+    if not math.isfinite(threshold):
+        raise ValueError("Нужен конечный порог напряжения")
+    rpm, scale = data[RPM]
+    volts, factor = data[VOLTAGE]
+    starts = []
+    total = 0
+    stationary_start = 0
+    for i, speed in enumerate(rpm):
+        if speed == 0:
+            continue
+        if stationary_start == i or speed * scale <= 0:
+            stationary_start = i + 1
+            continue
+        total += 1
+        left = max(stationary_start, bisect_left(times, times[i]-2000))
+        stationary_start = i + 1
+        if len(starts) >= 20:
+            continue
+        right = bisect_right(times, times[i]+1000)
+        # Stop before another attempt, including its stationary period.
+        right = next((j for j in range(i+1, right) if rpm[j] == 0), right)
+        values = [round(v*factor, 8) for v in volts[left:right]]
+        low = min(values)
+        below = sum(times[j+1]-times[j] for j in range(left, right-1) if values[j-left] < threshold)
+        start = {"rpm_start_ms": times[i], "window_ms": [times[left], times[right-1]],
+                 "min_voltage": low, "min_ms": times[left+values.index(low)],
+                 "below_ms": round(below, 8), "sync_losses": None}
+        if SYNC in data:
+            sync, multiplier = data[SYNC]
+            losses = []
+            for j in range(left+1, right):
+                if sync[j-1]*multiplier != 1 or sync[j] != 0:
+                    continue
+                recovery = next((k for k in range(j+1, right) if sync[k]*multiplier == 1), None)
+                code = None
+                if ERROR in data:
+                    errors, unit = data[ERROR]
+                    code = round(errors[j]*unit, 8)
+                losses.append({"at_ms": times[j], "error": code,
+                               "recovery_ms": None if recovery is None else round(times[recovery]-times[j], 8)})
+                if len(losses) == 20:
+                    break
+            start["sync_losses"] = losses
+        starts.append(start)
+    return {"clock": clock, "threshold_v": threshold, "total": total, "starts": starts}
+
+
+def vvt(log, bank, change_deg, offset):
+    if bank not in CAMS or not math.isfinite(change_deg) or change_deg <= 0:
+        raise ValueError("Выбери впуск 1 или 2 и положительный порог угла")
+    times, _, data = log
+    duty, position = CAMS[bank]
+    extra = [CAMS[3-bank][1], RPM, VOLTAGE, "Engine Oil Pressure [804]", "Engine Oil Temp [805]", SYNC]
+    result = events(log, duty, "gt", 0, [position] + [n for n in extra if n in data], offset, 10)
+    angles, scale = data[position]
+    commands, factor = data[duty]
+    for pulse in result["events"]:
+        start = pulse["start_index"]
+        stop = start + pulse["samples"]
+        baseline = pulse["channels"][position]["before"]
+        peak = delay = None
+        end = bisect_right(times, pulse["end_ms"]+500)
+        for j in range(start, end):
+            if j >= stop and commands[j]*factor > 0:
+                break
+            pulse["observed_until_ms"] = times[j]
+            if baseline is None:
+                continue
+            delta = round(angles[j]*scale - baseline, 8)
+            if peak is None or abs(delta) > abs(peak):
+                peak = delta
+            if delay is None and abs(delta) >= change_deg:
+                delay = round(times[j]-times[start], 8)
+        pulse.update(first_change_ms=delay, peak_delta_deg=peak)
+    return result
+
+
+def shifts(log, status, gear, idle, channels, offset):
+    if offset < 0:
+        raise ValueError("offset должен быть неотрицательным")
+    if status == gear:
+        raise ValueError("Укажи разные каналы статуса и передачи")
+    result = events(log, status, "ne", idle, [gear, *channels], max(0, offset-1), 11 if offset else 10)
+    page = result["events"]
+    previous = page.pop(0)["end_ms"] if offset and page else None
+    for shift in page:
+        values = shift["channels"][gear]
+        shift.update(from_gear=values["before"], to_gear=values["after"],
+                     pause_ms=None if previous is None else round(shift["start_ms"]-previous, 8))
+        previous = shift["end_ms"]
+    return result
+
+
 def plot(log, names, start_ms, end_ms):
     times, clock, channels = log
     if end_ms is None:

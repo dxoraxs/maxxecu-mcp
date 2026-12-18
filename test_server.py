@@ -225,6 +225,56 @@ class TestRecordings(unittest.TestCase):
             with self.assertRaises(ValueError):
                 server.ecu_events("V", "gt", 0, channels=["bad"])
 
+    def test_startup(self):
+        log = ([0, 10, 30, 60, 100, 120], "ticks", {
+            "RPM [61]": ([0, 0, 0, 0, 150, 800], 1),
+            "Battery voltage [21]": ([12, 7, 6, 10, 11, 13], 1),
+            "In Sync [38]": ([0, 1, 0, 1, 1, 1], 1),
+            "Last sync error [40]": ([0, 0, 36, 36, 36, 36], 1)})
+        with patch.object(server, "recording", return_value=("a", log)):
+            start, = server.ecu_startup()["a"]["starts"]
+            self.assertEqual(start["rpm_start_ms"], 100)
+            self.assertEqual(start["below_ms"], 50)
+            self.assertEqual(start["min_voltage"], 6)
+            loss, = start["sync_losses"]
+            self.assertEqual((loss["error"], loss["recovery_ms"]), (36, 30))
+            log[2]["In Sync [38]"] = ([0, 1, 0, 0, 0, 0], 1)
+            self.assertIsNone(server.ecu_startup()["a"]["starts"][0]["sync_losses"][0]["recovery_ms"])
+            del log[2]["In Sync [38]"]
+            log[2]["RPM [61]"] = ([0, 100, 0, 0, 100, 800], 1)
+            a, b = server.ecu_startup()["a"]["starts"]
+            self.assertIsNone(a["sync_losses"])
+            self.assertEqual((a["window_ms"], b["window_ms"]), ([0, 10], [30, 120]))
+            log[2]["RPM [61]"] = ([800]*6, 1)
+            self.assertEqual(server.ecu_startup()["a"]["starts"], [])
+
+    def test_vvt(self):
+        log = ([0, 5, 12, 15, 20, 25], "ticks", {
+            "Intake cam 1 ctrl duty [192]": ([0, 50, 50, 0, 0, 20], 1),
+            "Intake cam 1 position [188]": ([10, 10, 8, 6, 10, 50], .5)})
+        with patch.object(server, "recording", return_value=("a", log)):
+            pulse, last = server.vvt_analysis(1)["a"]["events"]
+            self.assertEqual(pulse["duration_ms"], 10)
+            self.assertEqual(pulse["first_change_ms"], 7)
+            self.assertEqual(pulse["peak_delta_deg"], -2)
+            self.assertTrue(last["ends_at_boundary"])
+            with self.assertRaises(ValueError):
+                server.vvt_analysis(2)
+
+    def test_shifts(self):
+        log = ([0, 1, 3, 7, 9, 13], "ticks", {
+            "status": ([0, 1, 2, 0, 0, 2], 1), "gear": ([2, 2, 3, 3, 3, 3], 1)})
+        with patch.object(server, "recording", return_value=("a", log)):
+            first, second = server.shift_analysis("status", "gear", idle=0)["a"]["events"]
+            self.assertEqual((first["from_gear"], first["to_gear"], first["duration_ms"]), (2, 3, 6))
+            self.assertEqual(second["pause_ms"], 6)
+            self.assertIsNone(second["to_gear"])
+            self.assertTrue(second["ends_at_boundary"])
+            page = server.shift_analysis("status", "gear", idle=0, offset=1)["a"]
+            self.assertEqual(page["events"], [second])
+            with self.assertRaises(ValueError):
+                server.shift_analysis("status", "gear", idle=0, offset=-1)
+
     def test_internal_logs(self):
         import struct
         from zipfile import ZipFile
@@ -335,7 +385,8 @@ class TestTransport(unittest.IsolatedAsyncioTestCase):
                 tools = await client.list_tools()
                 self.assertEqual({t.name for t in tools.tools},
                                  {"collect", "tune", "trigger", "scope", "live_window", "sample_panel", "edit_tune",
-                                  "ecu_logs", "ecu_plot", "ecu_events", "tune_diff"})
+                                  "ecu_logs", "ecu_plot", "ecu_events", "tune_diff",
+                                  "ecu_startup", "vvt_analysis", "shift_analysis"})
                 result = await client.call_tool("collect", {"terms": ["demo"]})
                 data = result.structuredContent
                 self.assertEqual(data["errors"], {})

@@ -30,6 +30,7 @@ TRIGGER = ".maxxecu-triggerlog"
 mcp = FastMCP("maxxecu", instructions=(
     "Начни с collect. Сам выбери файлы и каналы для вопроса. "
     "Внутренние логи ЭБУ читай через ecu_logs, для событий ecu_events, для графиков ecu_plot. Карты сравнивай через tune_diff. "
+    "Для запусков используй ecu_startup, для команд VVT-i vvt_analysis, для статуса переключений shift_analysis. "
     "Различай сохранённые настройки, триггер-логи и снимки окна. "
     "Для предложения одной правки вызови edit_tune (копия) или edit_window (окно) с preview=True. "
     "Заверши ответ дословным блоком proposal, дождись отдельного ответа Меняй и только тогда "
@@ -249,6 +250,35 @@ def ecu_events(channel: str, condition: str, threshold: float, channels: list[st
     """
     return {key: ecu_log.events(log, channel, condition, threshold, channels or [], offset, limit)
             for key, log in recordings(logs)}
+
+
+@mcp.tool()
+def ecu_startup(logs: list[str] | None = None, threshold_v: float = 8) -> dict[str, object]:
+    """До 20 переходов RPM с нуля выше нуля в каждой из 1–4 записей. Окно до 2 с до и 1 с после.
+    Время ниже порога в мс, до 20 спадов In Sync 1→0, Last sync error на спаде и время до 1.
+    null означает отсутствие канала или восстановления в окне. Переход RPM не доказывает успешный пуск.
+    """
+    return {key: ecu_log.startup(log, threshold_v) for key, log in recordings(logs)}
+
+
+@mcp.tool()
+def vvt_analysis(bank: int, logs: list[str] | None = None, change_deg: float = 1,
+                 offset: int = 0) -> dict[str, object]:
+    """Впуск 1 или 2, 10 импульсов duty > 0 с offset. По умолчанию последняя запись, до 4 логов.
+    От предыдущего отсчёта угла до конца команды плюс 500 мс или следующего импульса.
+    Пик отклонения со знаком и время до порога по модулю. Сырые углы, скачки и ошибки не отфильтрованы.
+    """
+    return {key: ecu_log.vvt(log, bank, change_deg, offset) for key, log in recordings(logs)}
+
+
+@mcp.tool()
+def shift_analysis(status: str, gear: str, idle: float, logs: list[str] | None = None,
+                   channels: list[str] | None = None, offset: int = 0) -> dict[str, object]:
+    """Укажи точные имена Shift Status, фактической передачи и код покоя idle. До 6 доп. каналов.
+    10 интервалов статуса != idle с offset на лог. Пауза, передача непосредственно до и после.
+    Измеряет длительность статуса, физическое время смены передаточного отношения неизвестно.
+    """
+    return {key: ecu_log.shifts(log, status, gear, idle, channels or [], offset) for key, log in recordings(logs)}
 
 
 @mcp.tool()

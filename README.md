@@ -109,6 +109,22 @@ Call `ecu_logs` without arguments for the latest downloaded recording by file mo
 
 The decoder targets the observed MTune binary layout (signed 16-bit samples, per-channel multiplier). It accumulates `Log Timestamp [498]` deltas after the first sample or estimates elapsed time from the archive's LogRate in seconds. Check the returned clock field. Statistics include sentinel values. User-supplied limits flag samples for review and do not establish a fault. Decoded recordings are limited to 32 MB, 512 channels and one million samples per channel. Add `"logs_only":true` to a source to restrict it to recording files.
 
+### Startup, intake cam and transmission analysis
+
+All three tools read saved recordings only. Pass up to four file keys in `logs` or omit it for the latest file. Use `ecu_logs` to check channel names and time resolution first. Missing required channels cause an error.
+
+| Tool | Example arguments | Measurement |
+|---|---|---|
+| `ecu_startup` | `{"threshold_v":8}` | First 20 zero-to-positive RPM transitions, minimum voltage, time below threshold and up to 20 sync losses per window. |
+| `vvt_analysis` | `{"bank":1,"change_deg":1,"offset":0}` | First 10 positive intake cam duty pulses from the offset, signed peak deviation and delay to the first absolute deviation reaching the threshold. |
+| `shift_analysis` | `{"status":"Shift Status","gear":"Gear","idle":0,"offset":0}` | First 10 non-idle intervals from the offset, observed gears immediately before and after, and pause since the previous interval. Substitute recorded channel names and the known idle code. |
+
+Startup uses `RPM [61]` and `Battery voltage [21]`. Windows extend up to two seconds before and one second after the transition, bounded by adjacent runs. A transition can be a dropout or failed start. With `In Sync [38]`, the tool times each 1-to-0 transition until the next 1 in the window and samples `Last sync error [40]` at the loss if available. Missing sync data and unobserved recoveries return null. The voltage threshold is a query parameter.
+
+VVT uses intake channels 192/188 or 194/190. The baseline is the sample immediately before the pulse. Observation ends 500 ms after the command, at the next pulse or at the end of the recording, whichever comes first. A missing baseline yields null deviations. Raw angle jumps, invalid readings or noise can cross the threshold. A crossing alone does not establish mechanical movement.
+
+Shift analysis groups consecutive non-idle codes into one interval. Use a status channel with a single idle code and a separate observed gear channel. Add up to six context channels in `channels`. Status duration does not establish physical shift time. Check boundary flags before comparing durations.
+
 ### Additional sources
 
 Set `MAXXECU_SOURCES` to a JSON object to read tunes and trigger logs from other directories. PNGs in those directories require an explicit filename prefix. Use the full key from `collect`, such as `downloads/demo.MaxxECU-save`. Edited copies always go to `MAXXECU_DIR` or the default `data/` directory.
