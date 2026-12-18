@@ -1,8 +1,8 @@
 # MaxxECU MCP
 
-A local [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that lets an AI assistant search and edit copies of saved MaxxECU MTune settings, compare trigger logs, and capture the MTune window on macOS.
+A local [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that lets an AI assistant search and edit copies of saved MaxxECU MTune settings, analyze internal ECU recordings, compare trigger logs, and capture the MTune window on macOS.
 
-> **Each edit requires your approval.** The server only writes new copies of saved tunes. It never overwrites your original, controls MTune, connects to the ECU, or starts recording.
+> **Each edit requires your approval.** File edits create new copies and leave the original intact. Input into an open MTune window is disabled by default. If enabled, a confirmed change in MTune may affect a connected ECU immediately.
 
 ## Quick start
 
@@ -73,7 +73,53 @@ The server scans only the top level of that directory and skips symbolic links. 
 
 Trigger logs must contain two integers per row, with up to 100,000 rows and 128 bytes per row. The `high8` and `low24` fields split the first word into its upper 8 and lower 24 bits. This interpretation is preliminary. The server does not map those bits to angles or channels.
 
-Standard `.maxxlog` files, archives, and CSV files are currently unsupported.
+### Download from MTune under Wine
+
+For English MTune 1.162.1 with the default Wine install and grid layout, compile the download helper alongside the other Windows helpers. Use the same Wine prefix as MTune.
+
+```sh
+"$MAXXECU_WINE" "$WINEPREFIX/drive_c/windows/Microsoft.NET/Framework/v4.0.30319/csc.exe" /nologo /main:MTuneDownload /out:MTuneDownload.exe ReadMTune.cs Fields.cs Download.cs
+```
+
+Configure `MAXXECU_WINE`, `WINEPREFIX` and a source named `ecu` in the MCP environment. Merge this entry with existing sources, adjusting the prefix if needed.
+
+```toml
+MAXXECU_SOURCES = '{"ecu":{"path":"~/.wine-mtune/drive_c/Program Files (x86)/MaxxECU MTune","logs_only":true}}'
+```
+
+Leave MTune connected on **ECU Logging settings** with the download dialog closed. Call `download_log()` once. Leave the window alone while the helper opens a fresh list, selects the first row (normally newest) and saves to the MTune installation directory. The helper checks the dialog, grid dimensions and filename. It never confirms overwrite prompts. MTune may open its viewer after download.
+
+Use the exact returned key with `ecu_logs(logs=[file])`. A `pending` result means the archive is still unverified. Wait for the transfer and retry reading that file only. On error, inspect MTune before requesting another download. The operation does not change logging settings or remove records.
+
+### Internal ECU recordings
+
+Call `ecu_logs` without arguments for the latest downloaded recording by file modification time. Use the returned filename and exact channel names for follow-up calls. The server reads LZ4 `.maxxlog` files and MTune `.MaxxECU-Zip-log` archives containing one such file. It skips PC-only archives during automatic selection. CSV and PC `.MaxxECU-Log` files are unsupported.
+
+| Tool | Example arguments | Result |
+| --- | --- | --- |
+| `ecu_logs` | `{"logs":["a.maxxlog","b.maxxlog"],"channels":["RPM [61]"],"limits":{"RPM [61]":[0,3000]}}` | Whole-recording statistics for up to four files, count of out-of-range samples and first occurrence. |
+| `ecu_logs` | `{"channels":["RPM [61]"],"start":0,"count":100}` | Scaled values and elapsed milliseconds for up to eight channels and 1,000 samples, starting at a zero-based index. |
+| `ecu_events` | `{"channel":"Battery voltage [21]","condition":"lt","threshold":8,"channels":["RPM [61]"],"logs":["a.maxxlog","b.maxxlog"]}` | Compares contiguous runs below a threshold in up to four files. Use `gt` for above, `eq` for equality or `ne` for inequality. |
+| `ecu_plot` | `{"file":"a.maxxlog","channels":["RPM [61]"],"start_ms":0,"end_ms":1000}` | PNG with up to six channels on a shared time axis. |
+
+`ecu_logs` reports the average sampling frequency (`effective_hz`) and longest interval (`max_interval_ms`). Check these and the clock source before interpreting short pulses.
+
+`ecu_events` measures each run from the first matching sample to the first nonmatching timestamp. At the end of a file it stops at the last timestamp. Boundary flags identify potentially incomplete events. The estimate assumes each sample holds until the next, including across gaps. Each channel includes the run minimum and maximum and the adjacent samples outside it. Use `offset` and `limit` (default 10, maximum 50) to page through each file. Counts and summed milliseconds cover the entire recording.
+
+The decoder targets the observed MTune binary layout (signed 16-bit samples, per-channel multiplier). It accumulates `Log Timestamp [498]` deltas after the first sample or estimates elapsed time from the archive's LogRate in seconds. Check the returned clock field. Statistics include sentinel values. User-supplied limits flag samples for review and do not establish a fault. Decoded recordings are limited to 32 MB, 512 channels and one million samples per channel. Add `"logs_only":true` to a source to restrict it to recording files.
+
+### Additional sources
+
+Set `MAXXECU_SOURCES` to a JSON object to read tunes and trigger logs from other directories. PNGs in those directories require an explicit filename prefix. Use the full key from `collect`, such as `downloads/demo.MaxxECU-save`. Edited copies always go to `MAXXECU_DIR` or the default `data/` directory.
+
+```toml
+# In [mcp_servers.maxxecu.env]
+MAXXECU_SOURCES = '{"downloads":{"path":"~/Downloads","png":["trigger_oscilloscope"]},"archive":{"path":"~/Documents/MaxxECU","deduplicate":"downloads"}}'
+MAXXECU_TUNE_PREFIX = "demo"
+MAXXECU_TERMS = '["CamPos", "VVT"]'
+```
+
+In this example the archive skips identical files with the same name already listed under downloads. The optional prefix limits automatic tune selection by `collect`. The default terms apply when no search terms are supplied.
 
 ## Approve an offline edit
 
@@ -83,11 +129,21 @@ The confirmation dialog appears on the **computer running the server**. It shows
 
 <img src="docs/edit-confirmation.png" width="420" alt="macOS confirmation dialog showing the Demo setting changing from 7 to 8 in a new copy, with Cancel and Allow buttons">
 
-Choose **Allow** to save the copy. Cancel is the default. If you cancel, wait 60 seconds, or the dialog cannot open, no file is saved. Chat approval alone cannot authorize a write. macOS uses its built-in dialog. Linux requires a graphical session and Zenity at `/usr/bin/zenity`.
+Choose **Allow** to save the copy. Cancel is the default. If you cancel, wait 60 seconds, or the dialog cannot open, no file is saved. The optional bb workflow below also accepts a verified one-time reply. macOS uses its built-in dialog. Linux requires a graphical session and Zenity at `/usr/bin/zenity`.
 
 The server checks the source again after approval and refuses to replace an existing copy. For another change, use the returned filename as the next input. The newest copy can become the default tune searched by `collect`.
 
 The server does not check ECU-specific ranges or compatibility. Review the copy offline in MTune before using it.
+
+### One-time approval in bb
+
+For a local Codex session in bb, add `env_vars = ["BB_THREAD_ID", "BB_CLI"]` to `[mcp_servers.maxxecu]` and restart the session. This allows the server to read recent prompts and events from its own bb thread to verify approval.
+
+1. Ask the assistant to propose one change. It calls `edit_tune` or `edit_window` with `preview=true` and ends its reply with the exact proposal returned by the tool. No write occurs.
+2. Check the target and values. Reply **Меняй** as a standalone message within five minutes to approve that specific proposal without the system dialog. For MTune input, this reply also confirms the engine is stopped. Never approve if the engine is running.
+3. The assistant calls the same tool with identical arguments and `preview=false`. Only the first matching call can use that reply. A new preview replaces the old one.
+
+If the server cannot verify the proposal, reply or thread, the normal dialog is still required. A restart clears pending proposals. File contents and window field identity are checked again before writing.
 
 ## Optional macOS features
 
@@ -127,6 +183,24 @@ MAXXECU_DIR = "/absolute/path/to/diagnostics"
 ```
 
 The `collect` result now includes visible window text. If the window is unavailable, check `errors.window`. Use `live_window` for charts and labels that Wine cannot read.
+
+### Enter a number in the open MTune window (optional)
+
+Use this only with the engine stopped. The server cannot verify RPM, engine state or ECU-specific ranges. Prefer an offline session. If connected, treat every edit as potentially immediate.
+
+Build the separate helper in the same Wine prefix as above.
+
+```sh
+"$MAXXECU_WINE" "$WINEPREFIX/drive_c/windows/Microsoft.NET/Framework/v4.0.30319/csc.exe" /nologo /main:MTuneFields /out:MTuneFields.exe ReadMTune.cs Fields.cs
+```
+
+Set `MAXXECU_WINDOW_EDIT = "1"` alongside `MAXXECU_WINE` in the MCP environment and restart the MCP client. Allow at least 120 seconds for tool calls that require user input.
+
+1. Open the desired page yourself. Call `window_fields` to list visible numeric text boxes with a group and a unique row label. Tables and dropdowns are unsupported.
+2. Call `edit_window` with the returned `id` as `field_id`, the exact displayed number as `expected`, and the new number as `value`. Both numbers are strings. Check the page, group, units, connection status and values in the proposal or confirmation dialog.
+3. Approve only if the engine is stopped and the change is intended. The helper checks the field identity and old value again before entering text. It does not switch tabs, press Enter or issue a save command.
+
+The result verifies only the text displayed in the field. Check MTune yourself to determine whether it accepted or applied the change. After an error, inspect the field before making another request. Never retry automatically. Approval is enforced by the MCP server. Do not give untrusted clients direct shell access to the Wine helper.
 
 ## Privacy
 

@@ -3,7 +3,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 
-class ReadMTune {
+partial class ReadMTune {
     [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
     delegate bool Visit(IntPtr window, IntPtr data);
     [DllImport("user32.dll")] static extern bool EnumWindows(Visit visit, IntPtr data);
@@ -45,15 +45,19 @@ class ReadMTune {
         return found;
     }
 
+    static IntPtr MainWindow() {
+        return Find(IntPtr.Zero, delegate(IntPtr w, IntPtr unused) {
+            uint pid;
+            GetWindowThreadProcessId(w,out pid);
+            return GetText(w).StartsWith("MaxxECU MTune ") &&
+                Process.GetProcessById((int)pid).ProcessName.Equals("MaxxECU",StringComparison.OrdinalIgnoreCase);
+        });
+    }
+
     static int Main() {
         Console.OutputEncoding = new UTF8Encoding(false);
         try {
-            var main = Find(IntPtr.Zero, delegate(IntPtr w, IntPtr unused) {
-                uint pid;
-                GetWindowThreadProcessId(w,out pid);
-                return GetText(w).StartsWith("MaxxECU MTune ") &&
-                    Process.GetProcessById((int)pid).ProcessName.Equals("MaxxECU",StringComparison.OrdinalIgnoreCase);
-            });
+            var main = MainWindow();
             Read(main, IntPtr.Zero);
             EnumChildWindows(main,Read,IntPtr.Zero);
             return 0;

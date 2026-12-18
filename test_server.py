@@ -119,6 +119,171 @@ class TestEdit(unittest.TestCase):
         self.assertEqual(self.copy.read_bytes(), b"existing")
 
 
+class TestWindowEdit(unittest.TestCase):
+    def setUp(self):
+        self.wine = self.enterContext(patch.object(server, "wine_output"))
+        self.confirm = self.enterContext(patch.object(server, "confirm_edit", return_value=False))
+        self.enterContext(patch.object(server, "russian_dialog", return_value=False))
+        self.fields = ["abc\tMTune CONNECTED\tPage\tBank 1\tDemo\tdegrees\t7",
+                       "def\tMTune CONNECTED\tPage\tBank 2\tDemo\tdegrees\t7"]
+        self.wine.return_value = self.fields
+
+    def test_cancel_and_approve(self):
+        self.assertFalse(server.edit_window("def", "7", "8")["entered"])
+        self.wine.assert_called_once_with("MTuneFields.exe")
+        message = self.confirm.call_args.args[0]
+        for detail in ("CONNECTED", "Bank 2", "Demo (degrees)", "Before: 7  →  After: 8", "engine is stopped"):
+            self.assertIn(detail, message)
+        self.confirm.return_value = True
+        self.wine.side_effect = [self.fields, ["8"]]
+        self.assertEqual(server.edit_window("def", "7", "8")["displayed"], "8")
+        self.wine.assert_called_with("MTuneFields.exe", "def", "8")
+
+    def test_wrong_or_ambiguous_target(self):
+        for args in (("abc", "6", "8"), ("missing", "7", "8"), ("abc", "7", "8\n")):
+            with self.assertRaises(ValueError):
+                server.edit_window(*args)
+        self.wine.return_value = self.fields * 2
+        with self.assertRaises(ValueError):
+            server.edit_window("abc", "7", "8")
+        self.confirm.assert_not_called()
+
+    def test_changed_during_approval_or_unverified_write(self):
+        self.confirm.return_value = True
+        for response in (RuntimeError("Field changed"), ["7"]):
+            self.wine.reset_mock()
+            self.wine.side_effect = [self.fields, response]
+            with self.assertRaises(RuntimeError):
+                server.edit_window("def", "7", "8")
+            self.assertEqual(self.wine.call_count, 2)
+
+
+class TestSources(unittest.TestCase):
+    def test_multiple_sources_and_output_directory(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            data, downloads, attachments = root / "data", root / "downloads", root / "attachments"
+            for folder in (data, downloads, attachments):
+                folder.mkdir()
+            for folder in (downloads, attachments):
+                (folder / "demo.MaxxECU-save").write_text(TestEdit.xml)
+                (folder / "private.png").touch()
+            (downloads / "trigger_demo.png").touch()
+            sources = {"downloads": {"path": downloads, "png": ["trigger_"]},
+                       "attachments": {"path": attachments, "deduplicate": "downloads"}}
+            with patch.multiple(server, DATA=data, SOURCES=sources, DEFAULT_TERMS=["Demo"],
+                                TUNE_PREFIX="demo", WINE=None), patch.object(server, "confirm_edit", return_value=True):
+                report = server.collect()
+                self.assertEqual(set(report["files"]), {"downloads/demo.MaxxECU-save", "downloads/trigger_demo.png"})
+                self.assertEqual(report["saved"]["settings"], {"Demo": "7"})
+                result = server.edit_tune(report["saved"]["file"], "Demo", "7", "8")
+                self.assertTrue((data / result["file"]).is_file())
+                self.assertEqual(server.tune(result["file"], ["Demo"])["settings"], {"Demo": "8"})
+                self.assertEqual((downloads / "demo.MaxxECU-save").read_bytes(), TestEdit.xml.encode())
+
+
+class TestRecordings(unittest.TestCase):
+    def test_events(self):
+        log = ([0, 1, 4, 6, 9, 12], "ticks",
+               {"V": ([79, 80, 76, 75, 81, 70], .1), "rpm": ([0, 1, 2, 3, 4, 5], 100)})
+        with patch.object(server, "recording", return_value=("a", log)):
+            result = server.ecu_events("V", "lt", 8, channels=["rpm"], offset=1, limit=1)["a"]
+            self.assertEqual(result["total"], 3)
+            self.assertEqual(result["total_ms"], 6)
+            event, = result["events"]
+            self.assertEqual((event["start_ms"], event["end_ms"], event["duration_ms"]), (4, 9, 5))
+            self.assertEqual(event["channels"]["V"]["min"], 7.5)
+            rpm = event["channels"]["rpm"]
+            self.assertEqual([rpm[k] for k in ("before", "max", "after")], [100, 300, 400])
+            first, _, last = server.ecu_events("V", "lt", 8)["a"]["events"]
+            self.assertTrue(first["starts_at_boundary"])
+            self.assertTrue(last["ends_at_boundary"])
+            self.assertEqual(last["duration_ms"], 0)
+            self.assertEqual(server.ecu_events("V", "gt", 10)["a"]["total"], 0)
+            with self.assertRaises(ValueError):
+                server.ecu_events("V", "gt", float("nan"))
+            with self.assertRaises(ValueError):
+                server.ecu_events("V", "gt", 0, channels=["bad"])
+
+    def test_internal_logs(self):
+        import struct
+        from zipfile import ZipFile
+        import lz4.frame
+
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.multiple(server, DATA=root, SOURCES={}, WINE=None))
+        raw = struct.pack("<II", 2, 3)
+        for name, scale in [(b"RPM [61]", 1), (b"Log Timestamp [498]", .01)]:
+            raw += bytes([len(name)]) + name + struct.pack("<f", scale)
+        data = lz4.frame.compress(raw + struct.pack("<6h", -20, 0, 500, -1, 201, 199))
+        (root / "a.maxxlog").write_bytes(data)
+        with ZipFile(root / "b.MaxxECU-Zip-log", "w") as archive:
+            archive.writestr("internal.maxxlog", data)
+        with ZipFile(root / "c.MaxxECU-Zip-log", "w") as archive:
+            archive.writestr("pc.MaxxECU-Log", b"unrelated")
+        names = ["RPM [61]"]
+        result = server.ecu_logs(channels=names, count=3, limits={names[0]: [-20, 400]})
+        log = result["b.MaxxECU-Zip-log"]
+        self.assertEqual(log["time_ms"], [0, 2.01, 4])
+        self.assertEqual(log["effective_hz"], 500)
+        self.assertEqual(log["max_interval_ms"], 2.01)
+        rpm = log["channels"][names[0]]
+        self.assertEqual(rpm["values"], [-20, 0, 500])
+        self.assertEqual(rpm["first_outside_index"], 2)
+        self.assertEqual(rpm["outside_samples"], 1)
+        compared = server.ecu_logs(["a.maxxlog", "b.MaxxECU-Zip-log"])
+        self.assertEqual(compared["a.maxxlog"], compared["b.MaxxECU-Zip-log"])
+        events = server.ecu_events(names[0], "gt", 0, logs=list(compared))
+        self.assertEqual(events["a.maxxlog"], events["b.MaxxECU-Zip-log"])
+        self.assertTrue(server.ecu_plot(names).data.startswith(b"\x89PNG"))
+        with self.assertRaises(ValueError):
+            server.ecu_logs(["../a.maxxlog"])
+        (root / "z.maxxlog").write_bytes(data[:-3])
+        with self.assertRaises(ValueError):
+            server.ecu_logs()
+
+    @patch.object(server.time, "sleep")
+    @patch.object(server, "wine_output", return_value=["347"])
+    def test_download_matches_new_number_only(self, wine, sleep):
+        from zipfile import ZipFile
+
+        root = Path(self.enterContext(TemporaryDirectory()))
+        old = root / "log_347_old.MaxxECU-Zip-log"
+        new = root / "log_347_new.MaxxECU-Zip-log"
+        old.write_bytes(b"old")
+        self.enterContext(patch.multiple(server, DATA=root / "data",
+                                        SOURCES={"ecu": {"path": root, "logs_only": True}}))
+        server.DATA.mkdir()
+        with self.assertRaisesRegex(RuntimeError, "Новый файл"):
+            server.download_log()
+        def start(*args, **kwargs):
+            new.write_bytes(b"unfinished")
+            return ["347"]
+        wine.side_effect = start
+        self.assertEqual(server.download_log()["status"], "pending")
+        self.assertEqual(old.read_bytes(), b"old")
+        def finish(*args, **kwargs):
+            path = root / "log_347_latest.MaxxECU-Zip-log"
+            with ZipFile(path, "w") as archive:
+                archive.writestr("log.maxxlog", b"demo")
+            return ["347"]
+        wine.side_effect = finish
+        with patch.object(server.ecu_log, "load", return_value=([0, 1], "clock", {})):
+            self.assertEqual(server.download_log(), {"status": "ready", "samples": 2,
+                                                     "file": "ecu/log_347_latest.MaxxECU-Zip-log"})
+
+    def test_estimated_clock(self):
+        import struct
+        import lz4.frame
+
+        data = lz4.frame.compress(struct.pack("<IIB3sfhh", 1, 2, 3, b"RPM", 1, 0, 10))
+        times, clock, _ = server.ecu_log.decode(data, .1)
+        self.assertEqual(list(times), [0, 100])
+        self.assertIn("estimated", clock)
+        with self.assertRaises(ValueError):
+            server.ecu_log.decode(data)
+
+
 class TestTransport(unittest.IsolatedAsyncioTestCase):
     async def test_offline_tools(self):
         import os
@@ -149,7 +314,8 @@ class TestTransport(unittest.IsolatedAsyncioTestCase):
                 await client.initialize()
                 tools = await client.list_tools()
                 self.assertEqual({t.name for t in tools.tools},
-                                 {"collect", "tune", "trigger", "scope", "live_window", "sample_panel", "edit_tune"})
+                                 {"collect", "tune", "trigger", "scope", "live_window", "sample_panel", "edit_tune",
+                                  "ecu_logs", "ecu_plot", "ecu_events"})
                 result = await client.call_tool("collect", {"terms": ["demo"]})
                 data = result.structuredContent
                 self.assertEqual(data["errors"], {})
