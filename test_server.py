@@ -3,6 +3,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -111,6 +112,19 @@ class TestEdit(unittest.TestCase):
         return server.edit_tune(self.original.name, [{"name": "Demo", "expected": "7", "value": "-8.5"}])
 
     both = [{"name": "Demo", "expected": "7", "value": "8"}, {"name": "Другой", "expected": "7", "value": "9"}]
+
+    def test_chat_approval_is_bound_to_batch_and_order(self):
+        with patch.object(server.chat_approval, "propose", return_value={}) as propose:
+            server.edit_tune(self.original.name, self.both, preview=True)
+        key = propose.call_args.args[0]
+        self.confirm.return_value = False
+        with patch.object(server.chat_approval, "_bb") as bb:
+            for other in (self.both[::-1], self.both[:1]):
+                server.chat_approval._pending["edit"] = (key, "proposal", "prompt", time.monotonic())
+                self.assertFalse(server.edit_tune(self.original.name, other)["saved"])
+            bb.assert_not_called()
+        self.assertEqual(self.confirm.call_count, 2)
+        self.assertFalse(self.copy.exists())
 
     def test_several_changes_in_one_copy(self):
         result = server.edit_tune(self.original.name, self.both)
@@ -342,6 +356,14 @@ class TestRecordings(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     server.ecu_logs(channels=["cam"], ignore=bad)
 
+    def test_vvt_min_duty_with_fractional_scale(self):
+        log = ([0, 5, 12, 15, 20, 25, 30, 35], "ticks", {
+            "Intake cam 1 ctrl duty [192]": ([3, 8, 8, 3, 3, 3, 3, 3], .1),
+            "Intake cam 1 position [188]": ([10, 10, 8, 6, 10, 10, 10, 10], .5)})
+        with patch.object(server, "recording", return_value=("a", log)):
+            pulse, = server.vvt_analysis(1, min_duty=.3)["a"]["events"]
+            self.assertEqual((pulse["end_ms"], pulse["observed_until_ms"], pulse["peak_delta_deg"]), (15, 35, -2))
+
     def test_vvt_min_duty(self):
         log = ([0, 5, 12, 15, 20, 25], "ticks", {
             "Intake cam 1 ctrl duty [192]": ([30, 80, 80, 30, 30, 30], 1),
@@ -522,6 +544,8 @@ class TestStartup(unittest.TestCase):
     def test_invalid_environment(self):
         for name, value in (("MAXXECU_SOURCES", "{bad"), ("MAXXECU_SOURCES", "[]"),
                             ("MAXXECU_SOURCES", '{"a":{"png":[]}}'), ("MAXXECU_SOURCES", '{"a/b":{"path":"x"}}'),
+                            ("MAXXECU_SOURCES", '{"a":{"path":"x","png":"trigger_"}}'),
+                            ("MAXXECU_SOURCES", '{"a":{"path":"x","png":[1]}}'),
                             ("MAXXECU_TERMS", '"x"'), ("MAXXECU_TERMS", "[1]")):
             result = self.run_server("import server", **{name: value})
             self.assertEqual(result.returncode, 1, value)

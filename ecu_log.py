@@ -275,7 +275,7 @@ def vvt(log, bank, change_deg, offset, min_duty):
         peak = delay = None
         end = bisect_right(times, pulse["end_ms"]+500)
         for j in range(start, end):
-            if j >= stop and commands[j]*factor > min_duty:
+            if j >= stop and round(commands[j]*factor, 8) > min_duty:
                 break
             pulse["observed_until_ms"] = times[j]
             if baseline is None:

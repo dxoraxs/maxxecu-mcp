@@ -37,6 +37,7 @@ def setting(name, default, valid, expected):
 
 SOURCES = setting("MAXXECU_SOURCES", "{}", lambda v: isinstance(v, dict) and all(
     isinstance(k, str) and k and "/" not in k and isinstance(c, dict) and isinstance(c.get("path"), str)
+    and ("png" not in c or isinstance(c["png"], list) and all(isinstance(p, str) for p in c["png"]))
     for k, c in v.items()), "JSON-объект источников с полем path")
 DEFAULT_TERMS = setting("MAXXECU_TERMS", "[]", lambda v: isinstance(v, list) and all(isinstance(t, str) for t in v),
                         "JSON-массив строк")
