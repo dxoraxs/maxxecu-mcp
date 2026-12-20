@@ -1,4 +1,6 @@
+import json
 import os
+import shutil
 import subprocess
 import sys
 import unittest
@@ -436,8 +438,8 @@ class TestTransport(unittest.IsolatedAsyncioTestCase):
             async with stdio_client(params) as streams, ClientSession(*streams) as client:
                 await client.initialize()
                 tools = await client.list_tools()
-                self.assertEqual({t.name for t in tools.tools},
-                                 {"collect", "tune", "trigger", "scope", "live_window", "sample_panel", "edit_tune",
+                self.assertEqual({t.name for t in tools.tools} - {"live_window", "sample_panel"},
+                                 {"collect", "tune", "trigger", "scope", "edit_tune",
                                   "ecu_logs", "ecu_plot", "ecu_events", "tune_diff",
                                   "ecu_startup", "vvt_analysis", "shift_analysis"})
                 result = await client.call_tool("collect", {"terms": ["demo"]})
@@ -456,3 +458,55 @@ class TestTransport(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(part.structuredContent["raw"], [[456, 1]])
                 outside = await client.call_tool("scope", {"file": "../private.png"})
                 self.assertTrue(outside.isError)
+
+
+class TestStartup(unittest.TestCase):
+    modules = ("server.py", "ecu_log.py", "chat_approval.py")
+    tools = "import asyncio, server; print(sorted(t.name for t in asyncio.run(server.mcp.list_tools())))"
+
+    def run_server(self, code, cwd=None, **env):
+        return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                              cwd=cwd or Path(server.__file__).parent,
+                              env={**os.environ, "MAXXECU_WINE": "", "MAXXECU_SOURCES": "{}", **env})
+
+    def test_invalid_environment(self):
+        for name, value in (("MAXXECU_SOURCES", "{bad"), ("MAXXECU_SOURCES", "[]"),
+                            ("MAXXECU_SOURCES", '{"a":{"png":[]}}'), ("MAXXECU_SOURCES", '{"a/b":{"path":"x"}}'),
+                            ("MAXXECU_TERMS", '"x"'), ("MAXXECU_TERMS", "[1]")):
+            result = self.run_server("import server", **{name: value})
+            self.assertEqual(result.returncode, 1, value)
+            self.assertTrue(result.stderr.startswith(name + ":"), result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+
+    def test_thread_attachments(self):
+        code = "import server; print(sorted(server.files()))"
+        with TemporaryDirectory() as home:
+            home = Path(home).resolve()
+            (home / "data").mkdir()
+            folder = home / ".bb/thread-storage/thr_abc1/Attachments"
+            folder.mkdir(parents=True)
+            (folder / "shot.png").touch()
+            (folder / "x.MaxxECU-triggerlog").write_bytes(b"1 0\n")
+            (home / "other").mkdir()
+            (home / "other" / "y.MaxxECU-triggerlog").write_bytes(b"1 0\n")
+            env = {"HOME": str(home), "MAXXECU_DIR": str(home / "data")}
+            listed = lambda **extra: self.run_server(code, **env, **extra).stdout.strip()
+            self.assertEqual(listed(BB_THREAD_ID="thr_abc1"), "['thread/shot.png', 'thread/x.MaxxECU-triggerlog']")
+            self.assertEqual(listed(BB_THREAD_ID="../thr_abc1"), "[]")
+            self.assertEqual(listed(BB_THREAD_ID=""), "[]")
+            own = json.dumps({"thread": {"path": str(home / "other")}})
+            self.assertEqual(listed(BB_THREAD_ID="thr_abc1", MAXXECU_SOURCES=own), "['thread/y.MaxxECU-triggerlog']")
+
+    def test_mac_tools_need_helpers(self):
+        with TemporaryDirectory() as directory:
+            for name in self.modules:
+                shutil.copy(Path(server.__file__).parent / name, directory)
+            listed = lambda: self.run_server(self.tools, cwd=directory).stdout
+            self.assertNotIn("live_window", listed())
+            self.assertNotIn("sample_panel", listed())
+            if sys.platform == "darwin":
+                (Path(directory) / "window-id").touch()
+                self.assertIn("live_window", listed())
+                self.assertNotIn("sample_panel", listed())
+                (Path(directory) / "channels").touch()
+                self.assertIn("sample_panel", listed())

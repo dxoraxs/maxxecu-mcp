@@ -99,8 +99,8 @@ The server scans only the top level of that directory and skips symbolic links. 
 | `edit_tune` | `{"file":"demo.MaxxECU-save","name":"Demo","expected":"7","value":"8"}` | Requests approval to save one numeric change in `demo-edited.MaxxECU-save`. |
 | `trigger` | `{"file":"demo-b.MaxxECU-triggerlog","start":0,"count":100}` | Returns raw integer pairs. Row numbers start at zero. Each request can return up to 1,000 rows. |
 | `scope` | `{"file":"home.png"}` | Returns a saved PNG, such as a HOME signal trace. |
-| `live_window` | `{}` | Captures the MTune window on macOS. |
-| `sample_panel` | `{"count":3,"interval":1}` | Captures 2–6 frames of the lower panel on macOS, with local timestamps and a 0.5–3 second pause between frames. |
+| `live_window` | `{}` | Captures the MTune window on macOS. Available only after the helpers are built and the client is restarted. |
+| `sample_panel` | `{"count":3,"interval":1}` | Captures 2–6 frames of the lower panel on macOS, with local timestamps and a 0.5–3 second pause between frames. Available only on macOS after the helpers are built and the client is restarted. |
 
 Trigger logs must contain two integers per row, with up to 100,000 rows and 128 bytes per row. The `high8` and `low24` fields split the first word into its upper 8 and lower 24 bits. This interpretation is preliminary. The server does not map those bits to angles or channels.
 
@@ -153,6 +153,8 @@ MAXXECU_TERMS = '["CamPos", "VVT"]'
 
 In this example the archive skips identical files with the same name already listed under downloads. The optional prefix limits automatic tune selection by `collect`. The default terms apply when no search terms are supplied.
 
+Inside a bb thread, the attachments of the current thread (`~/.bb/thread-storage/<thread>/Attachments`) are added automatically under the name `thread`, including all PNGs, when the client passes `BB_THREAD_ID` to the server. A source you define yourself named `thread` takes priority. Invalid JSON in `MAXXECU_SOURCES` or `MAXXECU_TERMS` stops the server with a message that names the variable.
+
 ## Approve an offline edit
 
 Use `tune` to get the exact setting name and current value. Pass that value as `expected` and the new number as `value`, both as strings. Only unique numeric `ECUSettingsItem` entries are editable. Tables and text are read-only.
@@ -190,6 +192,8 @@ swiftc Window.swift -o window-id
 swiftc Channels.swift -o channels
 ./window-id
 ```
+
+`live_window` and `sample_panel` appear only on macOS after the helpers are built (`window-id` for `live_window`, plus `channels` for `sample_panel`) and the client is restarted.
 
 If the helper finds MTune, `./window-id` prints its numeric window ID. If capture fails, check the permission and restore the window if it is minimized. The server never falls back to capturing the entire desktop.
 

@@ -22,8 +22,25 @@ import ecu_log
 BASE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("MAXXECU_DIR", BASE / "data")).expanduser().resolve()
 WINE = os.environ.get("MAXXECU_WINE")
-SOURCES = json.loads(os.environ.get("MAXXECU_SOURCES", "{}"))
-DEFAULT_TERMS = json.loads(os.environ.get("MAXXECU_TERMS", "[]"))
+
+
+def setting(name, default, valid, expected):
+    try:
+        value = json.loads(os.environ.get(name, default))
+    except ValueError:
+        value = None
+    if not valid(value):
+        raise SystemExit(f"{name}: ожидается {expected}")
+    return value
+
+
+SOURCES = setting("MAXXECU_SOURCES", "{}", lambda v: isinstance(v, dict) and all(
+    isinstance(k, str) and k and "/" not in k and isinstance(c, dict) and isinstance(c.get("path"), str)
+    for k, c in v.items()), "JSON-объект источников с полем path")
+DEFAULT_TERMS = setting("MAXXECU_TERMS", "[]", lambda v: isinstance(v, list) and all(isinstance(t, str) for t in v),
+                        "JSON-массив строк")
+if re.fullmatch(r"thr_[a-z0-9]+", os.environ.get("BB_THREAD_ID", "")):
+    SOURCES.setdefault("thread", {"path": f"~/.bb/thread-storage/{os.environ['BB_THREAD_ID']}/Attachments", "png": [""]})
 TUNE_PREFIX = os.environ.get("MAXXECU_TUNE_PREFIX", "").casefold()
 TUNE = ".maxxecu-save"
 TRIGGER = ".maxxecu-triggerlog"
@@ -526,7 +543,6 @@ def scope(file: str) -> Image:
     return Image(data=data, format="png")
 
 
-@mcp.tool()
 def live_window() -> Image:
     """Снимок только открытого окна MTune. Нужно разрешение macOS на запись экрана."""
     return Image(data=capture(window_id()), format="png")
@@ -551,7 +567,6 @@ def capture(window):
         return read(path)
 
 
-@mcp.tool(structured_output=False)
 def sample_panel(count: int = 3, interval: float = 1.0) -> list:
     """Серия кадров нижней панели MTune с временем. Не меняет вкладки. Для медленных изменений видимых каналов, без гарантии обновления данных ЭБУ."""
     if not 2 <= count <= 6 or not 0.5 <= interval <= 3:
@@ -568,6 +583,12 @@ def sample_panel(count: int = 3, interval: float = 1.0) -> list:
                                timeout=4, check=True)
         frames.extend([stamp, Image(data=panel.stdout, format="png")])
     return frames
+
+
+if sys.platform == "darwin" and (BASE / "window-id").is_file():
+    mcp.tool()(live_window)
+    if (BASE / "channels").is_file():
+        mcp.tool(structured_output=False)(sample_panel)
 
 
 if __name__ == "__main__":
