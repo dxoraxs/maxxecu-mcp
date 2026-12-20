@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 import time
+from collections import Counter
 from datetime import datetime
 from io import BytesIO
 from itertools import takewhile
@@ -48,6 +49,7 @@ mcp = FastMCP("maxxecu", instructions=(
     "Вызови collect в начале сессии и когда появились новые файлы, не на каждом ходу. "
     "Текущее окно MTune читай через window_text, если он доступен. Сам выбери файлы и каналы для вопроса. "
     "Внутренние логи ЭБУ читай через ecu_logs, для событий ecu_events, для графиков ecu_plot. Карты сравнивай через tune_diff. "
+    "Для обзора карты вызови tune без terms, затем ищи по префиксу группы. "
     "Для запусков используй ecu_startup, для команд VVT-i vvt_analysis, для статуса переключений shift_analysis. "
     "Различай сохранённые настройки, триггер-логи и снимки окна. "
     "Для предложения одной правки вызови edit_tune (копия) или edit_window (окно) с preview=True. "
@@ -113,6 +115,15 @@ def parse_tune(data, terms):
         elif item.tag == "DynamicTable":
             result["tables"][name] = [dict(node.attrib, values=node.text) for node in item]
     return result
+
+
+def outline(data):
+    root = tune_root(data)
+    groups = Counter(item.get("name").split()[0] for item in root.findall("ECUSettingsItem") if item.get("name", "").strip())
+    tables = sorted(item.get("name") for item in root.findall("DynamicTable") if item.get("name"))
+    return {"edited": root.findtext("Fileinfo/Edittime"), "ecu": root.findtext("Fileinfo/EcuHWType"),
+            "settings_total": groups.total(), "groups": dict(sorted(groups.items(), key=lambda pair: (-pair[1], pair[0]))),
+            "tables": tables}
 
 
 def rows(data):
@@ -317,9 +328,10 @@ def ecu_plot(channels: list[str], file: str | None = None,
 
 
 @mcp.tool()
-def tune(file: str, terms: list[str]) -> dict[str, object]:
-    """Найти настройки и таблицы по подстрокам в выбранной сохранённой карте."""
-    return parse_tune(source(file, TUNE), terms)
+def tune(file: str, terms: list[str] | None = None) -> dict[str, object]:
+    """Найти настройки и таблицы по подстрокам в выбранной сохранённой карте. Без terms вернуть оглавление: число настроек по первому слову имени и имена таблиц."""
+    data = source(file, TUNE)
+    return parse_tune(data, terms) if terms and any(term.strip() for term in terms) else outline(data)
 
 
 def tune_snapshot(key):

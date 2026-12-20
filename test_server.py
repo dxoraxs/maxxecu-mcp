@@ -11,6 +11,17 @@ import server
 
 
 class TestServer(unittest.TestCase):
+    def test_outline(self):
+        xml = ('<MaxxECUSettingsFile><ECUSettingsItem name="GPO 1 Func">1</ECUSettingsItem>'
+               '<ECUSettingsItem name="Limiter">3</ECUSettingsItem><ECUSettingsItem name="GPO 2 Func">2</ECUSettingsItem>'
+               '<ECUSettingsItem name="Alpha">3</ECUSettingsItem><ECUSettingsItem>4</ECUSettingsItem>'
+               '<DynamicTable name="VE Map"><X>1</X></DynamicTable><DynamicTable name="Ign Map"/>'
+               '<MiniScript name="S">x</MiniScript></MaxxECUSettingsFile>')
+        result = server.outline(xml.encode())
+        self.assertEqual(result, {"edited": None, "ecu": None, "settings_total": 4,
+                                  "groups": {"GPO": 2, "Alpha": 1, "Limiter": 1}, "tables": ["Ign Map", "VE Map"]})
+        self.assertEqual(list(result["groups"]), ["GPO", "Alpha", "Limiter"])
+
     def test_tune(self):
         data = b'<?xml version="1.0" encoding="utf-16"?><MaxxECUSettingsFile><ECUSettingsItem name="CamPos 1 Offset">54</ECUSettingsItem></MaxxECUSettingsFile>'
         for raw in (data, data.decode().encode("utf-16")):
@@ -70,6 +81,11 @@ class TestEdit(unittest.TestCase):
         self.original = root / "demo.MaxxECU-save"
         self.copy = root / "demo-edited.MaxxECU-save"
         self.original.write_bytes(self.xml.encode())
+
+    def test_tune_without_terms_returns_outline(self):
+        for terms in (None, [], [" "]):
+            self.assertEqual(server.tune(self.original.name, terms)["groups"], {"Demo": 1, "Другой": 1})
+        self.assertEqual(server.tune(self.original.name, ["demo"])["settings"], {"Demo": "7"})
 
     def test_tune_diff(self):
         self.copy.write_text(self.xml.replace("Другой", "New").replace('Demo">7', 'Demo">8')
