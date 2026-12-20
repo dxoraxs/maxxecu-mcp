@@ -272,6 +272,48 @@ class TestRecordings(unittest.TestCase):
             with self.assertRaises(ValueError):
                 server.vvt_analysis(2)
 
+    def test_ignore_sentinels(self):
+        log = ([0, 1, 2, 3], "ticks", {"cam": ([9999, 100, -50, 9999], .1)})
+        with patch.object(server, "recording", return_value=("a", log)):
+            plain = server.ecu_logs(channels=["cam"])["a"]["channels"]["cam"]
+            self.assertEqual(plain["max"], 999.9)
+            self.assertNotIn("ignored_samples", plain)
+            cam = server.ecu_logs(channels=["cam"], ignore={"cam": [999.9]},
+                                  limits={"cam": [0, 20]})["a"]["channels"]["cam"]
+            self.assertEqual([cam[k] for k in ("min", "max", "min_ms", "max_ms", "mean", "ignored_samples")],
+                             [-5, 10, 2, 1, 2.5, 2])
+            self.assertEqual((cam["outside_samples"], cam["first_outside_index"]), (1, 2))
+            empty = server.ecu_logs(channels=["cam"], ignore={"cam": [999.9, 10, -5]})["a"]["channels"]["cam"]
+            self.assertEqual([empty[k] for k in ("min", "max", "min_ms", "max_ms", "mean", "ignored_samples")],
+                             [None, None, None, None, None, 4])
+            for bad in ({"other": [1]}, {"cam": [float("nan")]}, {"cam": list(range(9))}):
+                with self.assertRaises(ValueError):
+                    server.ecu_logs(channels=["cam"], ignore=bad)
+
+    def test_vvt_min_duty(self):
+        log = ([0, 5, 12, 15, 20, 25], "ticks", {
+            "Intake cam 1 ctrl duty [192]": ([30, 80, 80, 30, 30, 30], 1),
+            "Intake cam 1 position [188]": ([10, 10, 8, 6, 10, 10], .5)})
+        with patch.object(server, "recording", return_value=("a", log)):
+            whole, = server.vvt_analysis(1)["a"]["events"]
+            self.assertTrue(whole["starts_at_boundary"] and whole["ends_at_boundary"])
+            pulse, = server.vvt_analysis(1, min_duty=30)["a"]["events"]
+            self.assertEqual((pulse["duration_ms"], pulse["first_change_ms"], pulse["peak_delta_deg"]), (10, 7, -2))
+            for bad in (-1, float("nan")):
+                with self.assertRaises(ValueError):
+                    server.vvt_analysis(1, min_duty=bad)
+
+    def test_startup_offset(self):
+        log = ([0, 10, 30, 60, 100, 120], "ticks", {
+            "RPM [61]": ([0, 100, 0, 0, 100, 800], 1),
+            "Battery voltage [21]": ([12, 7, 6, 10, 11, 13], 1)})
+        with patch.object(server, "recording", return_value=("a", log)):
+            page = server.ecu_startup(offset=1)["a"]
+            self.assertEqual((page["total"], [s["window_ms"] for s in page["starts"]]), (2, [[30, 120]]))
+            self.assertEqual(server.ecu_startup(offset=2)["a"]["starts"], [])
+            with self.assertRaises(ValueError):
+                server.ecu_startup(offset=-1)
+
     def test_shifts(self):
         log = ([0, 1, 3, 7, 9, 13], "ticks", {
             "status": ([0, 1, 2, 0, 0, 2], 1), "gear": ([2, 2, 3, 3, 3, 3], 1)})

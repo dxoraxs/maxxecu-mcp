@@ -91,7 +91,7 @@ def load(key, data):
         raise ValueError(f"{key}: ошибка чтения записи ({exc})") from exc
 
 
-def report(log, names, start, count, limits):
+def report(log, names, start, count, limits, ignore):
     times, clock, channels = log
     if not 0 <= start < len(times) or not 0 <= count <= 1000:
         raise ValueError("Проверь индекс start и count (0–1000)")
@@ -100,6 +100,11 @@ def report(log, names, start, count, limits):
         raise ValueError("Для выборки укажи до восьми каналов")
     if set(limits) - set(selected):
         raise ValueError("Добавь каналы с ограничениями в выборку")
+    if set(ignore) - set(selected):
+        raise ValueError("Добавь каналы с исключениями в выборку")
+    for numbers in ignore.values():
+        if len(numbers) > 8 or not all(math.isfinite(x) for x in numbers):
+            raise ValueError("Для исключений укажи до восьми конечных чисел на канал")
     result = {"samples": len(times), "duration_ms": times[-1], "clock": clock, "channels": {}}
     result["effective_hz"] = round(1000 * (len(times)-1) / times[-1], 3) if times[-1] else None
     result["max_interval_ms"] = round(max((b-a for a, b in pairwise(times)), default=0), 8)
@@ -109,10 +114,17 @@ def report(log, names, start, count, limits):
         if name not in channels:
             raise ValueError(f"Нет канала {name}")
         raw, scale = channels[name]
-        low, high = sorted((min(raw), max(raw)), key=lambda x: x * scale)
-        info = {"min": round(low*scale, 8), "max": round(high*scale, 8),
-                "min_ms": times[raw.index(low)], "max_ms": times[raw.index(high)],
-                "mean": round(sum(raw)*scale/len(raw), 8)}
+        skip = set(ignore.get(name, ()))
+        kept = [i for i, x in enumerate(raw) if round(x*scale, 8) not in skip]
+        info = dict.fromkeys(("min", "max", "min_ms", "max_ms", "mean"))
+        if kept:
+            low, high = sorted((min(raw[i] for i in kept), max(raw[i] for i in kept)), key=lambda x: x * scale)
+            info = {"min": round(low*scale, 8), "max": round(high*scale, 8),
+                    "min_ms": times[next(i for i in kept if raw[i] == low)],
+                    "max_ms": times[next(i for i in kept if raw[i] == high)],
+                    "mean": round(sum(raw[i] for i in kept)*scale/len(kept), 8)}
+        if name in ignore:
+            info["ignored_samples"] = len(raw) - len(kept)
         if count:
             info["values"] = [round(x*scale, 8) for x in raw[start:start+count]]
         if name in limits:
@@ -120,8 +132,8 @@ def report(log, names, start, count, limits):
             if not math.isfinite(lo) or not math.isfinite(hi) or lo > hi:
                 raise ValueError("Проверь границы канала")
             outside = 0
-            for i, x in enumerate(raw):
-                if not lo <= round(x*scale, 8) <= hi:
+            for i in kept:
+                if not lo <= round(raw[i]*scale, 8) <= hi:
                     if not outside:
                         info["first_outside_ms"] = times[i]
                         info["first_outside_index"] = i
@@ -188,13 +200,13 @@ CAMS = {1: ("Intake cam 1 ctrl duty [192]", "Intake cam 1 position [188]"),
         2: ("Intake cam 2 ctrl duty [194]", "Intake cam 2 position [190]")}
 
 
-def startup(log, threshold):
+def startup(log, threshold, offset):
     times, clock, data = log
     for name in (RPM, VOLTAGE):
         if name not in data:
             raise ValueError(f"Нет канала {name}")
-    if not math.isfinite(threshold):
-        raise ValueError("Нужен конечный порог напряжения")
+    if not math.isfinite(threshold) or offset < 0:
+        raise ValueError("Нужен конечный порог напряжения и неотрицательный offset")
     rpm, scale = data[RPM]
     volts, factor = data[VOLTAGE]
     starts = []
@@ -209,7 +221,7 @@ def startup(log, threshold):
         total += 1
         left = max(stationary_start, bisect_left(times, times[i]-2000))
         stationary_start = i + 1
-        if len(starts) >= 20:
+        if total <= offset or len(starts) >= 20:
             continue
         right = bisect_right(times, times[i]+1000)
         # Stop before another attempt, including its stationary period.
@@ -240,13 +252,15 @@ def startup(log, threshold):
     return {"clock": clock, "threshold_v": threshold, "total": total, "starts": starts}
 
 
-def vvt(log, bank, change_deg, offset):
+def vvt(log, bank, change_deg, offset, min_duty):
     if bank not in CAMS or not math.isfinite(change_deg) or change_deg <= 0:
         raise ValueError("Выбери впуск 1 или 2 и положительный порог угла")
+    if not math.isfinite(min_duty) or min_duty < 0:
+        raise ValueError("min_duty должен быть конечным и неотрицательным")
     times, _, data = log
     duty, position = CAMS[bank]
     extra = [CAMS[3-bank][1], RPM, VOLTAGE, "Engine Oil Pressure [804]", "Engine Oil Temp [805]", SYNC]
-    result = events(log, duty, "gt", 0, [position] + [n for n in extra if n in data], offset, 10)
+    result = events(log, duty, "gt", min_duty, [position] + [n for n in extra if n in data], offset, 10)
     angles, scale = data[position]
     commands, factor = data[duty]
     for pulse in result["events"]:
@@ -256,7 +270,7 @@ def vvt(log, bank, change_deg, offset):
         peak = delay = None
         end = bisect_right(times, pulse["end_ms"]+500)
         for j in range(start, end):
-            if j >= stop and commands[j]*factor > 0:
+            if j >= stop and commands[j]*factor > min_duty:
                 break
             pulse["observed_until_ms"] = times[j]
             if baseline is None:

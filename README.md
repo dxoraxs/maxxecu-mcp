@@ -119,7 +119,7 @@ Call `ecu_logs` without arguments for the latest downloaded recording by file mo
 
 `ecu_events` measures each run from the first matching sample to the first nonmatching timestamp. At the end of a file it stops at the last timestamp. Boundary flags identify potentially incomplete events. The estimate assumes each sample holds until the next, including across gaps. Each channel includes the run minimum and maximum and the adjacent samples outside it. Use `offset` and `limit` (default 10, maximum 50) to page through each file. Counts and summed milliseconds cover the entire recording.
 
-The decoder targets the observed MTune binary layout (signed 16-bit samples, per-channel multiplier). It accumulates `Log Timestamp [498]` deltas after the first sample or estimates elapsed time from the archive's LogRate in seconds. Check the returned clock field. Statistics include sentinel values. User-supplied limits flag samples for review and do not establish a fault. Decoded recordings are limited to 32 MB, 512 channels and one million samples per channel. Add `"logs_only":true` to a source to restrict it to recording files.
+The decoder targets the observed MTune binary layout (signed 16-bit samples, per-channel multiplier). It accumulates `Log Timestamp [498]` deltas after the first sample or estimates elapsed time from the archive's LogRate in seconds. Check the returned clock field. Statistics include sentinel values (such as 999.9 on cam position channels) unless they are listed in `ignore`: pass `{"channels":["Intake cam 1 position [188]"],"ignore":{"Intake cam 1 position [188]":[999.9]}}` to exclude up to eight scaled values per channel from `min`, `max`, `mean` and limit counts. The channel then reports `ignored_samples`, and the window returned by `count` stays raw. User-supplied limits flag samples for review and do not establish a fault. Decoded recordings are limited to 32 MB, 512 channels and one million samples per channel. Add `"logs_only":true` to a source to restrict it to recording files.
 
 ### Startup, intake cam and transmission analysis
 
@@ -127,11 +127,13 @@ All three tools read saved recordings only. Pass up to four file keys in `logs` 
 
 | Tool | Example arguments | Measurement |
 |---|---|---|
-| `ecu_startup` | `{"threshold_v":8}` | First 20 zero-to-positive RPM transitions, minimum voltage, time below threshold and up to 20 sync losses per window. |
-| `vvt_analysis` | `{"bank":1,"change_deg":1,"offset":0}` | First 10 positive intake cam duty pulses from the offset, signed peak deviation and delay to the first absolute deviation reaching the threshold. |
+| `ecu_startup` | `{"threshold_v":8,"offset":0}` | Up to 20 zero-to-positive RPM transitions from the offset, minimum voltage, time below threshold and up to 20 sync losses per window. |
+| `vvt_analysis` | `{"bank":1,"change_deg":1,"offset":0,"min_duty":0}` | First 10 intake cam duty pulses above `min_duty` from the offset, signed peak deviation and delay to the first absolute deviation reaching the threshold. |
 | `shift_analysis` | `{"status":"Shift Status","gear":"Gear","idle":0,"offset":0}` | First 10 non-idle intervals from the offset, observed gears immediately before and after, and pause since the previous interval. Substitute recorded channel names and the known idle code. |
 
-Startup uses `RPM [61]` and `Battery voltage [21]`. Windows extend up to two seconds before and one second after the transition, bounded by adjacent runs. A transition can be a dropout or failed start. With `In Sync [38]`, the tool times each 1-to-0 transition until the next 1 in the window and samples `Last sync error [40]` at the loss if available. Missing sync data and unobserved recoveries return null. The voltage threshold is a query parameter.
+Startup uses `RPM [61]` and `Battery voltage [21]`. Windows extend up to two seconds before and one second after the transition, bounded by adjacent runs. A transition can be a dropout or failed start. With `In Sync [38]`, the tool times each 1-to-0 transition until the next 1 in the window and samples `Last sync error [40]` at the loss if available. Missing sync data and unobserved recoveries return null. The voltage threshold is a query parameter. `offset` skips that many transitions while `total` still counts all of them.
+
+`vvt_analysis` treats duty above `min_duty` (default 0) as a pulse and stops observing at the next such pulse. Raise it when the controller holds a constant duty, otherwise the whole recording is one pulse.
 
 VVT pairs `Intake cam 1 ctrl duty [192]` with `Intake cam 1 position [188]` or `Intake cam 2 ctrl duty [194]` with `Intake cam 2 position [190]`. The baseline is the sample immediately before the pulse. Observation ends 500 ms after the command, at the next pulse or at the end of the recording, whichever comes first. A missing baseline yields null deviations. Raw angle jumps, invalid readings or noise can cross the threshold. A crossing alone does not establish mechanical movement.
 

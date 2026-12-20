@@ -229,13 +229,15 @@ def recording(file):
 @mcp.tool()
 def ecu_logs(logs: list[str] | None = None, channels: list[str] | None = None,
              start: int = 0, count: int = 0,
-             limits: dict[str, tuple[float, float]] | None = None) -> dict[str, object]:
+             limits: dict[str, tuple[float, float]] | None = None,
+             ignore: dict[str, list[float]] | None = None) -> dict[str, object]:
     """Без аргументов сводка последней скачанной записи ЭБУ. Сравни до 4 имён из collect.
     channels содержит точные имена из сводки. Статистика по всей записи, время в мс от начала.
     count 1–1000 возвращает отсчёты с индекса start (с нуля) для 1–8 каналов.
-    limits задаёт допустимые [min,max] по именам каналов. Учитываются и служебные значения.
+    limits задаёт допустимые [min,max] по именам каналов. Служебные значения учитываются, пока не заданы в ignore.
+    ignore: до 8 чисел на канал (в единицах канала), такие отсчёты не входят в статистику и limits; ignored_samples их число.
     """
-    return {key: ecu_log.report(log, channels, start, count, limits or {})
+    return {key: ecu_log.report(log, channels, start, count, limits or {}, ignore or {})
             for key, log in recordings(logs)}
 
 
@@ -259,22 +261,24 @@ def ecu_events(channel: str, condition: str, threshold: float, channels: list[st
 
 
 @mcp.tool()
-def ecu_startup(logs: list[str] | None = None, threshold_v: float = 8) -> dict[str, object]:
+def ecu_startup(logs: list[str] | None = None, threshold_v: float = 8, offset: int = 0) -> dict[str, object]:
     """До 20 переходов RPM с нуля выше нуля в каждой из 1–4 записей. Окно до 2 с до и 1 с после.
     Время ниже порога в мс, до 20 спадов In Sync 1→0, Last sync error на спаде и время до 1.
     null означает отсутствие канала или восстановления в окне. Переход RPM не доказывает успешный пуск.
+    offset пропускает первые переходы, total считает все.
     """
-    return {key: ecu_log.startup(log, threshold_v) for key, log in recordings(logs)}
+    return {key: ecu_log.startup(log, threshold_v, offset) for key, log in recordings(logs)}
 
 
 @mcp.tool()
 def vvt_analysis(bank: int, logs: list[str] | None = None, change_deg: float = 1,
-                 offset: int = 0) -> dict[str, object]:
-    """Впуск 1 или 2, 10 импульсов duty > 0 с offset. По умолчанию последняя запись, до 4 логов.
+                 offset: int = 0, min_duty: float = 0) -> dict[str, object]:
+    """Впуск 1 или 2, 10 импульсов duty > min_duty (по умолчанию 0) с offset. По умолчанию последняя запись, до 4 логов.
     От предыдущего отсчёта угла до конца команды плюс 500 мс или следующего импульса.
     Пик отклонения со знаком и время до порога по модулю. Сырые углы, скачки и ошибки не отфильтрованы.
+    min_duty поднимает порог импульса, если duty удерживается выше нуля постоянно.
     """
-    return {key: ecu_log.vvt(log, bank, change_deg, offset) for key, log in recordings(logs)}
+    return {key: ecu_log.vvt(log, bank, change_deg, offset, min_duty) for key, log in recordings(logs)}
 
 
 @mcp.tool()
