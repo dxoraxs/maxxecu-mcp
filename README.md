@@ -111,6 +111,7 @@ Call `ecu_logs` without arguments for the latest downloaded recording by file mo
 | Tool | Example arguments | Result |
 | --- | --- | --- |
 | `ecu_logs` | `{"logs":["a.maxxlog","b.maxxlog"],"channels":["RPM [61]"],"limits":{"RPM [61]":[0,3000]}}` | Whole-recording statistics for up to four files, count of out-of-range samples and first occurrence. |
+| `ecu_logs` | `{"channels":["Intake cam 1 position [188]"],"ignore":{"Intake cam 1 position [188]":[999.9]}}` | Statistics that skip listed sentinel values (up to eight per channel) and report `ignored_samples`. |
 | `ecu_logs` | `{"channels":["RPM [61]"],"start":0,"count":100}` | Scaled values and elapsed milliseconds for up to eight channels and 1,000 samples, starting at a zero-based index. |
 | `ecu_events` | `{"channel":"Battery voltage [21]","condition":"lt","threshold":8,"channels":["RPM [61]"],"logs":["a.maxxlog","b.maxxlog"]}` | Compares contiguous runs below a threshold in up to four files. Use `gt` for above, `eq` for equality or `ne` for inequality. |
 | `ecu_plot` | `{"file":"a.maxxlog","channels":["RPM [61]"],"start_ms":0,"end_ms":1000}` | PNG with up to six channels on a shared time axis. |

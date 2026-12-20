@@ -114,16 +114,21 @@ def report(log, names, start, count, limits, ignore):
         if name not in channels:
             raise ValueError(f"Нет канала {name}")
         raw, scale = channels[name]
-        skip = set(ignore.get(name, ()))
-        kept = [i for i, x in enumerate(raw) if round(x*scale, 8) not in skip]
-        info = dict.fromkeys(("min", "max", "min_ms", "max_ms", "mean"))
-        if kept:
-            low, high = sorted((min(raw[i] for i in kept), max(raw[i] for i in kept)), key=lambda x: x * scale)
-            info = {"min": round(low*scale, 8), "max": round(high*scale, 8),
-                    "min_ms": times[next(i for i in kept if raw[i] == low)],
-                    "max_ms": times[next(i for i in kept if raw[i] == high)],
-                    "mean": round(sum(raw[i] for i in kept)*scale/len(kept), 8)}
+        kept = None
         if name in ignore:
+            skip = set(ignore[name])
+            kept = [i for i, x in enumerate(raw) if round(x*scale, 8) not in skip]
+            values = [raw[i] for i in kept]
+        else:
+            values = raw
+        info = dict.fromkeys(("min", "max", "min_ms", "max_ms", "mean"))
+        if values:
+            low, high = sorted((min(values), max(values)), key=lambda x: x * scale)
+            at = (lambda x: raw.index(x)) if kept is None else (lambda x: kept[values.index(x)])
+            info = {"min": round(low*scale, 8), "max": round(high*scale, 8),
+                    "min_ms": times[at(low)], "max_ms": times[at(high)],
+                    "mean": round(sum(values)*scale/len(values), 8)}
+        if kept is not None:
             info["ignored_samples"] = len(raw) - len(kept)
         if count:
             info["values"] = [round(x*scale, 8) for x in raw[start:start+count]]
@@ -132,7 +137,7 @@ def report(log, names, start, count, limits, ignore):
             if not math.isfinite(lo) or not math.isfinite(hi) or lo > hi:
                 raise ValueError("Проверь границы канала")
             outside = 0
-            for i in kept:
+            for i in range(len(raw)) if kept is None else kept:
                 if not lo <= round(raw[i]*scale, 8) <= hi:
                     if not outside:
                         info["first_outside_ms"] = times[i]
