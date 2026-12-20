@@ -52,7 +52,7 @@ mcp = FastMCP("maxxecu", instructions=(
     "Для обзора карты вызови tune без terms, затем ищи по префиксу группы. "
     "Для запусков используй ecu_startup, для команд VVT-i vvt_analysis, для статуса переключений shift_analysis. "
     "Различай сохранённые настройки, триггер-логи и снимки окна. "
-    "Для предложения одной правки вызови edit_tune (копия) или edit_window (окно) с preview=True. "
+    "Для предложения правок вызови edit_tune (список changes для одной копии) или edit_window (одно поле окна) с preview=True. "
     "Заверши ответ дословным блоком proposal, дождись отдельного ответа Меняй и только тогда "
     "повтори тот же вызов с preview=False. Не предлагай ввод в MTune при работающем двигателе. "
     "Ввод в MTune через edit_window требует отдельной явной просьбы и подтверждения. "
@@ -444,29 +444,36 @@ def edited_tune(data, name, expected, value):
 
 
 @mcp.tool()
-def edit_tune(file: str, name: str, expected: str, value: str, preview: bool = False) -> dict[str, object]:
-    """preview=True только предлагает правку. Создать копию карты после разрешения. Передай точное имя и текущее значение из tune, новое число строкой. Не меняет оригинал и ЭБУ."""
-    if not name.strip() or not name.isprintable() or not file.isprintable() or len(name) > 160:
+def edit_tune(file: str, changes: list[dict[str, str]], preview: bool = False) -> dict[str, object]:
+    """preview=True только предлагает правки. Создать одну копию карты с 1-10 правками после одного разрешения. changes: список {name, expected, value}: точное имя и текущее значение из tune, новое число строкой. Все правки применяются или не применяется ни одна. Не меняет оригинал и ЭБУ."""
+    names = [c.get("name") if isinstance(c, dict) else None for c in changes]
+    if (not 1 <= len(changes) <= 10 or len(set(names)) != len(names) or not file.isprintable()
+            or any(set(c) != {"name", "expected", "value"} or not all(isinstance(v, str) for v in c.values())
+                   for c in changes)):
+        raise ValueError("Нужно от 1 до 10 правок с уникальными name, expected и value строками")
+    if any(not n.strip() or not n.isprintable() or len(n) > 160 for n in names):
         raise ValueError("Проверь имя файла и параметра")
     data = source(file, TUNE)
-    updated = edited_tune(data, name, expected, value)
+    updated = data
+    for c in changes:
+        updated = edited_tune(updated, c["name"], c["expected"], c["value"])
     target = DATA / (Path(file).stem + "-edited.MaxxECU-save")
     if target.exists() or target.is_symlink():
         raise FileExistsError("Копия уже существует. Выбери её для следующей правки или перемести")
-    key = ("file", file, name, expected, value, hashlib.sha256(data).digest())
+    key = ("file", file, tuple((c["name"], c["expected"], c["value"]) for c in changes), hashlib.sha256(data).digest())
     if preview:
-        if "`" in file + name:
+        if "`" in file + "".join(names):
             raise ValueError("Недопустимое имя для предложения в чате")
-        return chat_approval.propose(key, f"Копия {file} → {target.name}\n{name}: {expected} → {value}")
+        lines = "".join(f"\n{c['name']}: {c['expected']} → {c['value']}" for c in changes)
+        return chat_approval.propose(key, f"Копия {file} → {target.name}{lines}")
+    lines = "\n".join(f"{c['name']}: {c['expected']}  →  {c['value']}" for c in changes)
     if russian_dialog():
         cancel, approve = "Отмена", "Разрешить"
-        message = (f"Параметр: {name}\nБыло {expected}  →  Станет {value}\n\n"
-                   f"Создать копию карты?\nФайл: {file}\nКопия: {target.name}\n\n"
+        message = (f"{lines}\n\nСоздать копию карты?\nФайл: {file}\nКопия: {target.name}\n\n"
                    "Допустимый диапазон не проверяется. ЭБУ не изменится.")
     else:
         cancel, approve = "Cancel", "Allow"
-        message = (f"Setting: {name}\nBefore: {expected}  →  After: {value}\n\n"
-                   f"Save a copy of this tune?\nOriginal: {file}\nCopy: {target.name}\n\n"
+        message = (f"{lines}\n\nSave a copy of this tune?\nOriginal: {file}\nCopy: {target.name}\n\n"
                    "The allowed range is not checked. The ECU will remain unchanged.")
     if not chat_approval.approved(key) and not confirm_edit(message, cancel, approve):
         return {"saved": False, "reason": "Нет разрешения"}
@@ -476,7 +483,8 @@ def edit_tune(file: str, name: str, expected: str, value: str, preview: bool = F
         draft.write(updated)
         draft.flush()
         os.link(draft.name, target)  # Publish only a complete copy, never overwrite another file.
-    return {"saved": True, "file": target.name, "name": name, "previous": expected, "value": value}
+    return {"saved": True, "file": target.name,
+            "changes": [{"name": c["name"], "previous": c["expected"], "value": c["value"]} for c in changes]}
 
 
 def window_fields() -> list[dict[str, str]]:

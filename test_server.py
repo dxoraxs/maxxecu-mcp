@@ -108,15 +108,49 @@ class TestEdit(unittest.TestCase):
             server.tune_diff(self.original.name, self.copy.name)
 
     def edit(self):
-        return server.edit_tune(self.original.name, "Demo", "7", "-8.5")
+        return server.edit_tune(self.original.name, [{"name": "Demo", "expected": "7", "value": "-8.5"}])
+
+    both = [{"name": "Demo", "expected": "7", "value": "8"}, {"name": "Другой", "expected": "7", "value": "9"}]
+
+    def test_several_changes_in_one_copy(self):
+        result = server.edit_tune(self.original.name, self.both)
+        self.assertEqual(self.confirm.call_count, 1)
+        message = self.confirm.call_args.args[0]
+        self.assertIn("Demo: 7  →  8\nДругой: 7  →  9\n\n", message)
+        self.assertEqual(result["changes"], [{"name": "Demo", "previous": "7", "value": "8"},
+                                             {"name": "Другой", "previous": "7", "value": "9"}])
+        self.assertEqual(server.tune(self.copy.name, ["Demo", "Другой"])["settings"], {"Другой": "9", "Demo": "8"})
+        self.assertEqual(self.original.read_bytes(), self.xml.encode())
+
+    def test_batch_is_all_or_nothing(self):
+        stale = [self.both[0], {"name": "Другой", "expected": "6", "value": "9"}]
+        with self.assertRaises(ValueError):
+            server.edit_tune(self.original.name, stale)
+        self.confirm.assert_not_called()
+        self.assertFalse(self.copy.exists())
+
+    def test_invalid_batches(self):
+        one = self.both[0]
+        for changes in ([], [one] * 2, [{**one, "name": f"N{i}"} for i in range(11)], [{**one, "extra": "1"}],
+                        [{"name": "Demo", "expected": "7"}], [{**one, "value": 8}], [{**one, "name": " "}]):
+            with self.assertRaises(ValueError):
+                server.edit_tune(self.original.name, changes)
+        self.confirm.assert_not_called()
+
+    def test_preview_lists_every_change(self):
+        with patch.object(server.chat_approval, "THREAD", None):
+            preview = server.edit_tune(self.original.name, self.both, preview=True)["preview"]
+        self.assertEqual(preview, f"Копия {self.original.name} → {self.copy.name}\nDemo: 7 → 8\nДругой: 7 → 9")
+        self.confirm.assert_not_called()
+        self.assertFalse(self.copy.exists())
 
     @patch.object(server.sys, "platform", "darwin")
     @patch.object(server.subprocess, "check_output")
     def test_mac_dialog_language(self, defaults):
         self.confirm.return_value = False
         for languages, comparison, buttons in (
-            ('(\n    "ru-GE", "en-US"\n)', "Было 7  →  Станет -8.5", ("Отмена", "Разрешить")),
-            ('("en-US", "ru-RU")', "Before: 7  →  After: -8.5", ("Cancel", "Allow")),
+            ('(\n    "ru-GE", "en-US"\n)', "Demo: 7  →  -8.5\n\nСоздать копию карты?", ("Отмена", "Разрешить")),
+            ('("en-US", "ru-RU")', "Demo: 7  →  -8.5\n\nSave a copy of this tune?", ("Cancel", "Allow")),
         ):
             defaults.return_value = languages
             self.edit()
@@ -225,7 +259,7 @@ class TestSources(unittest.TestCase):
                 report = server.collect()
                 self.assertEqual(set(report["files"]), {"downloads/demo.MaxxECU-save", "downloads/trigger_demo.png"})
                 self.assertEqual(report["saved"]["settings"], {"Demo": "7"})
-                result = server.edit_tune(report["saved"]["file"], "Demo", "7", "8")
+                result = server.edit_tune(report["saved"]["file"], [{"name": "Demo", "expected": "7", "value": "8"}])
                 self.assertTrue((data / result["file"]).is_file())
                 self.assertEqual(server.tune(result["file"], ["Demo"])["settings"], {"Demo": "8"})
                 self.assertEqual((downloads / "demo.MaxxECU-save").read_bytes(), TestEdit.xml.encode())
@@ -466,7 +500,7 @@ class TestTransport(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(data["saved"]["settings"], {"Demo": "7"})
                 self.assertEqual(data["saved"]["tables"]["Demo table"][0]["values"], "1,2")
                 stale = await client.call_tool("edit_tune", {
-                    "file": "demo.MaxxECU-save", "name": "Demo", "expected": "6", "value": "8",
+                    "file": "demo.MaxxECU-save", "changes": [{"name": "Demo", "expected": "6", "value": "8"}],
                 })
                 self.assertTrue(stale.isError)
                 self.assertFalse((root / "demo-edited.MaxxECU-save").exists())

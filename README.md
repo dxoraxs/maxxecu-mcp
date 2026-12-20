@@ -97,7 +97,7 @@ The server scans only the top level of that directory and skips symbolic links. 
 | `tune` | `{"file":"demo.MaxxECU-save"}` | Without `terms`, returns the number of settings per first word of the name and the table names, to survey a large tune before searching. |
 | `tune` | `{"file":"demo.MaxxECU-save","terms":["Lambda"]}` | Returns settings and XML tables whose names contain a search term, ignoring case. |
 | `tune_diff` | `{"before":"demo.MaxxECU-save","after":"demo-edited.MaxxECU-save"}` | Lists added and removed names, changed setting values and changed table names. Compares setting text and serialized table XML, including formatting. Excludes scripts and file metadata. |
-| `edit_tune` | `{"file":"demo.MaxxECU-save","name":"Demo","expected":"7","value":"8"}` | Requests approval to save one numeric change in `demo-edited.MaxxECU-save`. |
+| `edit_tune` | `{"file":"demo.MaxxECU-save","changes":[{"name":"Demo","expected":"7","value":"8"}]}` | Requests one approval to save up to ten numeric changes in `demo-edited.MaxxECU-save`. |
 | `trigger` | `{"file":"demo-b.MaxxECU-triggerlog","start":0,"count":100}` | Returns raw integer pairs. Row numbers start at zero. Each request can return up to 1,000 rows. |
 | `scope` | `{"file":"home.png"}` | Returns a saved PNG, such as a HOME signal trace. |
 | `live_window` | `{}` | Captures the MTune window on macOS. Available only after the helpers are built and the client is restarted. |
@@ -158,15 +158,17 @@ Inside a bb thread, the attachments of the current thread (`~/.bb/thread-storage
 
 ## Approve an offline edit
 
-Use `tune` to get the exact setting name and current value. Pass that value as `expected` and the new number as `value`, both as strings. Only unique numeric `ECUSettingsItem` entries are editable. Tables and text are read-only.
+Use `tune` to get the exact setting name and current value. Pass `changes`, a list of one to ten objects, each with the exact `name`, the current value as `expected` and the new number as `value`, all strings. Names must not repeat. All changes go into one copy under one approval: the batch is applied entirely or not at all, and if any change does not match the tune, no dialog appears and no file is saved. Only unique numeric `ECUSettingsItem` entries are editable. Tables and text are read-only.
 
-The confirmation dialog appears on the **computer running the server**. It shows the proposed change and both filenames. The message and buttons appear in Russian when the primary language is Russian, and in English otherwise. macOS uses the first preferred system language. Linux uses the server process's language settings.
+The confirmation dialog appears on the **computer running the server**. It shows every proposed change and both filenames. The message and buttons appear in Russian when the primary language is Russian, and in English otherwise. macOS uses the first preferred system language. Linux uses the server process's language settings.
 
 <img src="docs/edit-confirmation.png" width="420" alt="macOS confirmation dialog showing the Demo setting changing from 7 to 8 in a new copy, with Cancel and Allow buttons">
 
+The screenshot shows an example with one change; the layout of the lines can differ from the current dialog text.
+
 Choose **Allow** to save the copy. Cancel is the default. If you cancel, wait 60 seconds, or the dialog cannot open, no file is saved. The optional bb workflow below also accepts a verified one-time reply. macOS uses its built-in dialog. Linux requires a graphical session and Zenity at `/usr/bin/zenity`.
 
-The server checks the source again after approval and refuses to replace an existing copy. For another change, use the returned filename as the next input. The newest copy can become the default tune searched by `collect`.
+The server checks the source again after approval and refuses to replace an existing copy. To change more settings afterwards, use the returned filename as the next input. The newest copy can become the default tune searched by `collect`.
 
 The server does not check ECU-specific ranges or compatibility. Review the copy offline in MTune before using it.
 
@@ -174,7 +176,7 @@ The server does not check ECU-specific ranges or compatibility. Review the copy 
 
 For a local Codex session in bb, add `env_vars = ["BB_THREAD_ID", "BB_CLI"]` to `[mcp_servers.maxxecu]` and restart the session. This allows the server to read recent prompts and events from its own bb thread to verify approval.
 
-1. Ask the assistant to propose one change. It calls `edit_tune` or `edit_window` with `preview=true` and ends its reply with the exact proposal returned by the tool. No write occurs.
+1. Ask the assistant to propose a change. It calls `edit_tune` (one proposal with one or several changes) or `edit_window` (one field) with `preview=true` and ends its reply with the exact proposal returned by the tool. No write occurs.
 2. Check the target and values. Reply **Меняй** as a standalone message within five minutes to approve that specific proposal without the system dialog. For MTune input, this reply also confirms the engine is stopped. Never approve if the engine is running.
 3. The assistant calls the same tool with identical arguments and `preview=false`. Only the first matching call can use that reply. A new preview replaces the old one.
 
