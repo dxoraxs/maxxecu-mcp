@@ -211,7 +211,7 @@ WINEPREFIX = "/absolute/path/to/wine-prefix"
 MAXXECU_DIR = "/absolute/path/to/diagnostics"
 ```
 
-The `collect` result now includes visible window text. If the window is unavailable, check `errors.window`. Use `live_window` for charts and labels that Wine cannot read.
+The `collect` result now includes visible window text. If the window is unavailable, check `errors.window`. To re-read the window after a change in MTune without the file list, call `window_text`. Use `live_window` for charts and labels that Wine cannot read.
 
 ### Download from MTune under Wine
 

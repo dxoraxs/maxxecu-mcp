@@ -28,7 +28,8 @@ TUNE_PREFIX = os.environ.get("MAXXECU_TUNE_PREFIX", "").casefold()
 TUNE = ".maxxecu-save"
 TRIGGER = ".maxxecu-triggerlog"
 mcp = FastMCP("maxxecu", instructions=(
-    "Начни с collect. Сам выбери файлы и каналы для вопроса. "
+    "Вызови collect в начале сессии и когда появились новые файлы, не на каждом ходу. "
+    "Текущее окно MTune читай через window_text, если он доступен. Сам выбери файлы и каналы для вопроса. "
     "Внутренние логи ЭБУ читай через ecu_logs, для событий ecu_events, для графиков ecu_plot. Карты сравнивай через tune_diff. "
     "Для запусков используй ecu_startup, для команд VVT-i vvt_analysis, для статуса переключений shift_analysis. "
     "Различай сохранённые настройки, триггер-логи и снимки окна. "
@@ -123,11 +124,16 @@ def wine_output(executable, *args, timeout=12):
     return proc.stdout.decode("utf8").splitlines()
 
 
-def window_text():
+def window_text() -> list[str]:
+    """Видимый текст открытого окна MTune без списка файлов. Для повторной проверки после действий в MTune."""
     lines = wine_output("ReadMTune.exe")
     if not lines:
         raise RuntimeError("Окно MTune недоступно в Wine")
     return lines[:400]
+
+
+if WINE:
+    mcp.tool()(window_text)
 
 
 @mcp.tool()

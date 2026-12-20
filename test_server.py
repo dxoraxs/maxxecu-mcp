@@ -1,4 +1,6 @@
+import os
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -30,6 +32,15 @@ class TestServer(unittest.TestCase):
         self.assertEqual(server.common(a, [(123, 1)]), 0)
         with self.assertRaises(ValueError):
             server.rows(b"1 0\nwrong")
+
+    def test_window_text_tool_needs_wine(self):
+        code = ("import asyncio, server; "
+                "print('window_text' in {t.name for t in asyncio.run(server.mcp.list_tools())})")
+        for wine, expected in (("", "False"), ("/wine", "True")):
+            out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
+                                 cwd=Path(server.__file__).parent,
+                                 env={**os.environ, "MAXXECU_WINE": wine, "MAXXECU_SOURCES": "{}"})
+            self.assertEqual(out.stdout.strip(), expected)
 
     def test_scope(self):
         with patch.object(server, "files", return_value={}):
